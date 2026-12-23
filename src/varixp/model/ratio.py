@@ -36,6 +36,7 @@ from .select import (
     colour_directions,
     excess_scatter,
 )
+from .sharp import SHARP_SIGMA, sharpest_misfit
 
 UPPER_LIMIT_TAU = 0.1  # prior width when no colour change is supported
 REJECT_SIGMA = 5.0
@@ -44,6 +45,8 @@ MAX_REJECTED = 0.1  # above this fraction the model is at fault, not the transit
 NEIGHBOURS = 4
 CLOSE = 0.15  # neighbours are closer than this fraction of the largest pattern distance
 MIN_TRANSITS = 8
+MISSED = 0.3  # brightness error of the time pattern, as a fraction, that deserves a warning
+ALONE = 0.9  # share of the information on some term above which a visit cannot be left out
 LARGE_CORRECTION = 0.1  # colour error of the input steady spectrum that deserves a warning
 
 
@@ -129,7 +132,7 @@ def fit_ratio(
     draws = solution.draws(n_draws, np.random.default_rng(seed))
     p = 1 + basis.n_terms
     table = _transit_table(reduced, data, solution, rejected)
-    return RatioFit(
+    fit = RatioFit(
         source_id=steady.source_id,
         steady=steady,
         timebasis=basis,
@@ -140,12 +143,38 @@ def fit_ratio(
         verdict=verdict,
         **table,
     )
+    missed = _missed_visits(data, solution, rejected)
+    if missed:
+        verdict.warnings.append(
+            f"The time pattern misses the brightness of {missed} visit{'s' * (missed > 1)} by over "
+            f"{100 * MISSED:.0f}%: try a shorter timescale, Template or States."
+        )
+    size, band, near = sharpest_misfit(spectra, fit)
+    verdict.sharp = size > SHARP_SIGMA
+    if verdict.sharp:
+        verdict.warnings.append(
+            f"{band.upper()} also changes near {near:.0f} nm in a way that is not smooth "
+            f"({size:.0f} times the errors): see local_spectra."
+        )
+    return fit
+
+
+def _missed_visits(data: _Measured, solution: _Solution, rejected) -> int:
+    """Visits whose measured brightness is far from the model in every accepted transit."""
+    model = (unit_ratio(data.k) + solution.X @ solution.theta) @ data.g_band
+    off = np.abs(np.log(np.maximum(data.brightness, 1e-3) / np.maximum(model, 1e-3)))
+    off[list(rejected)] = np.nan
+    labels = solution.visits
+    smallest = [np.min(off[labels == v]) for v in np.unique(labels[np.isfinite(off)])]
+    return int(np.sum(np.array(smallest) > np.log1p(MISSED)))
 
 
 def _candidates(timebasis: TimeBasis, time: np.ndarray) -> list[TimeBasis]:
     """The time patterns to choose between, simplest first."""
     if hasattr(timebasis, "bind"):
         timebasis = timebasis.bind(time)
+    if getattr(timebasis, "days", None) == "auto":
+        return timebasis.choices(len(np.unique(visit_labels(time))))
     if getattr(timebasis, "harmonics", None) != "auto":
         return [timebasis]
     limit = len(np.unique(visit_labels(time))) / 2
@@ -219,18 +248,35 @@ class _Solution:
         Each draw adds the change caused by every visit with a random sign and size. This keeps
         correlated errors within a visit together and stays reliable when a few visits hold most
         of the transits. Random prior centres add the uncertainty the prior would otherwise hide.
+
+        A visit that alone determines a term, such as the only one inside a dip, cannot be left
+        out. Its error is drawn from its own noise, raised to the scatter of the other visits.
         """
         theta = self.theta.ravel()
-        change = []
+        half = np.linalg.inv(np.linalg.cholesky(self.N))
+        change, alone, spread, rank = [], [], 0.0, 0
         for v in np.unique(self.visits[self.weight > 0]):
             m = self.visits == v
             normal = self._normal(m)
             score = self._right(m) - normal @ theta
+            if np.linalg.eigvalsh(half @ normal @ half.T)[-1] > ALONE:
+                alone.append(normal)
+                continue
             change.append(np.linalg.solve(self.N - normal, score))
-        change = np.array(change)
+            value, vector = np.linalg.eigh(normal)
+            known = value > 1e-6 * value[-1]
+            spread += float(np.sum((vector[:, known].T @ score) ** 2 / value[known]))
+            rank += int(known.sum())
+        change = np.array(change).reshape(-1, len(theta))
         root = np.linalg.solve(self.N, np.linalg.cholesky(self.prior))
         noise = rng.standard_normal((n, len(change))) @ change
-        return theta + noise + rng.standard_normal((n, len(theta))) @ root.T
+        out = theta + noise + rng.standard_normal((n, len(theta))) @ root.T
+        raised = max(1.0, spread / max(rank, 1))
+        for normal in alone:
+            value, vector = np.linalg.eigh(normal)
+            own = vector * np.sqrt(np.maximum(value, 0) * raised)
+            out += np.linalg.solve(self.N, own @ rng.standard_normal((len(theta), n))).T
+        return out
 
     def _normal(self, m) -> np.ndarray:
         return _normal(self.X[m], self.weight[m], self.precision[m])
@@ -264,39 +310,47 @@ def _prior_precision(k: int, scale: np.ndarray, tau: float) -> np.ndarray:
 
 
 def _solve(data: _Measured, basis: TimeBasis, tau: float, use: np.ndarray) -> _Solution:
-    """Solve for the ratio with the brightness scales integrated out.
+    """Solve for the ratio, with brightness and colour of each transit as separate measurements.
 
-    The scale of a transit acts along its own measured spectrum, which makes the problem linear.
+    Brightness is the measured one, with a scatter ``grey``. Colour is compared at the brightness
+    of the model from the previous round. It must not be compared at a free scale: a model of zero
+    flux then has no colour error, and poorly fitting colours pull the whole fit towards zero.
     The widths of the brightness and colour scatter are re-estimated from the residuals.
     """
-    g = unit_ratio(data.k)
+    g, B, k = unit_ratio(data.k), colour_directions(data.k), data.k
     X = np.column_stack([np.ones(len(data.time)), basis.design(data.time)])
-    prior = _prior_precision(data.k, basis.prior_scale(), tau)
-    direction = data.a / data.brightness[:, None]
-    along = direction[:, :, None] * direction[:, None, :]
-    expected = np.ones((len(X), 1, 1))
-    grey, colour = 0.03, 1e-5 * np.eye(data.k)
-    weight, target = use.astype(float), data.a - g
+    prior = _prior_precision(k, basis.prior_scale(), tau)
+    measured = np.where(np.abs(data.brightness) > 0.01, data.brightness, 0.01)
+    shape = data.a / measured[:, None]
+    shape_noise = data.noise / measured[:, None, None] ** 2
+    brightness_noise = np.einsum("k,nkl,l->n", data.g_band, data.noise, data.g_band)
+    along = np.outer(data.g_band, data.g_band)
+    expected = np.ones(len(X))
+    grey, colour = 0.03, 1e-5 * np.eye(k)
+    weight = use.astype(float)
     dof = min(X.shape[1], use.sum() / 2)
     for _ in range(8):
-        intrinsic = data.noise + expected**2 * colour
-        precision = np.linalg.inv(intrinsic + (grey * expected) ** 2 * along)
+        inverse = np.linalg.inv(B.T @ (shape_noise + colour) @ B)
+        by_colour = B @ inverse @ B.T
+        by_brightness = 1 / (brightness_noise + (grey * expected) ** 2)
+        precision = by_brightness[:, None, None] * along
+        precision = precision + by_colour / expected[:, None, None] ** 2
+        tint = expected[:, None] * (shape @ B) @ B.T
+        target = tint + np.outer(data.brightness - tint @ data.g_band, g) - g
         N = _normal(X, weight, precision) + prior
-        theta = np.linalg.solve(N, _right(X, weight, precision, target)).reshape(-1, data.k)
+        theta = np.linalg.solve(N, _right(X, weight, precision, target)).reshape(-1, k)
         mu = g + X @ theta
-        expected = np.maximum(mu @ data.g_band, 0.05)[:, None, None]
-        inverse = np.linalg.inv(intrinsic)
-        s = np.einsum("nk,nkl,nl->n", mu, inverse, data.a) / np.einsum(
-            "nk,nkl,nl->n", mu, inverse, mu
-        )
-        error = data.a / s[:, None] - mu
-        chi2 = np.einsum("nk,nkl,nl->n", error, inverse, error) * s**2
+        expected = np.maximum(mu @ data.g_band, 0.05)
+        error = shape * expected[:, None] - mu
+        chi2 = np.einsum("nk,nkl,nl->n", error, by_colour, error) / expected**2
         inflate = np.sqrt(use.sum() / (use.sum() - dof))
-        grey = max(1.48 * np.median(np.abs(s[use] - 1)) * inflate, 0.002)
-        if data.k > 1:
-            colour = excess_scatter(error[use], data.noise[use] / s[use, None, None] ** 2, dof)
+        off = np.abs(np.log(np.maximum(data.brightness / expected, 1e-3)))
+        grey = max(1.48 * np.median(off[use]) * inflate, 0.002)
+        if k > 1:
+            relative = error / expected[:, None]
+            colour = excess_scatter(relative[use], shape_noise[use], dof)
         total = np.einsum("nk,nkl,nl->n", target - X @ theta, precision, target - X @ theta)
-        weight = use / (1 + total / data.k / CAUCHY**2)
+        weight = use / (1 + total / k / CAUCHY**2)
     return _Solution(
         theta, N, prior, X, weight, precision, target, error, np.sqrt(chi2), visit_labels(data.time)
     )

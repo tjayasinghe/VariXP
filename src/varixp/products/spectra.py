@@ -8,8 +8,15 @@ import gaiaxpy as gx
 import numpy as np
 import pandas as pd
 
-from ..core import BANDS, WAVELENGTH_RANGE, RatioFit, Spectrum, SteadySpectrum
-from ..dispersion import RELEASE, known_release
+from ..core import (
+    BANDS,
+    WAVELENGTH_RANGE,
+    RatioFit,
+    Spectrum,
+    SteadySpectrum,
+    wavelength_basis,
+)
+from ..dispersion import RELEASE, design_matrix, known_release, to_wavelength
 
 XP_COVERAGE = (336.0, 1020.0)  # nm, limits of the released wavelength calibration
 FLUX_UNIT = "W m-2 nm-1"
@@ -86,6 +93,39 @@ def steady_flux(steady: SteadySpectrum, wavelength=None) -> Spectrum:
     return Spectrum(w, flux, flux - error, flux + error, FLUX_UNIT, "Steady spectrum")
 
 
+@lru_cache(maxsize=2)
+def _projector(band: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Wavelengths of a fine sampling, the basis functions there, and their pseudo-inverse."""
+    u = np.arange(0, 60.01, 0.25)
+    design = design_matrix(band, u)
+    return to_wavelength(band, u), design, np.linalg.pinv(design, rcond=1e-6)
+
+
+def term_fluxes(fit: RatioFit, wavelength) -> np.ndarray:
+    """Calibrated flux of the steady spectrum times each smooth function: ``(k, n_wavelength)``.
+
+    The fitted change multiplies the spectrum as the photometer records it, blurred by the
+    optics, so it is applied there and then calibrated. Multiplying the calibrated spectrum
+    instead loses 10% of the BP-RP change of a very red star, whose blue samples hold red light.
+    """
+    bases = np.split(calibrated_bases(wavelength), [_N_COEFFICIENTS["bp"]])
+    out = 0.0
+    for band, f in zip(BANDS, bases, strict=True):
+        w, design, inverse = _projector(band)
+        recorded = design @ fit.steady.coefficients[band]
+        c = inverse @ (recorded[:, None] * wavelength_basis(w, fit.n_wavelength))
+        to_official = fit.steady.to_official.get(band)
+        out = out + (c if to_official is None else to_official @ c).T @ f
+    return out
+
+
+def _changed(fit: RatioFit, wavelength, times, flux) -> tuple[np.ndarray, np.ndarray]:
+    """Calibrated flux at each time ``(n_time, n_w)``, and its draws ``(n_draws, n_time, n_w)``."""
+    terms, h = term_fluxes(fit, wavelength), fit.timebasis.design(np.atleast_1d(times))
+    value = flux + h @ fit.coefficients @ terms
+    return value, flux + np.einsum("tk,dkm,mw->dtw", h, fit.draws, terms, optimize=True)
+
+
 def _state_label(fit: RatioFit, coordinate: float) -> str:
     name = "Phase" if fit.timebasis.periodic else "Day"
     return f"{name} {coordinate:.2f}"
@@ -119,9 +159,9 @@ def spectrum_at(fit: RatioFit, time=None, phase=None, wavelength=None) -> Spectr
     t = _resolve_time(fit, time, phase)
     w = default_wavelength() if wavelength is None else np.atleast_1d(np.asarray(wavelength, float))
     flux, error = _steady_value(fit.steady, w)
-    ratio = fit.ratio(w, t)[0]
-    value = flux * ratio
-    low, high = _interval(value, flux * fit.ratio_draws(w, t)[:, 0], error * np.abs(ratio))
+    value, draws = _changed(fit, w, t, flux)
+    value = value[0]
+    low, high = _interval(value, draws[:, 0], error * np.abs(fit.ratio(w, t)[0]))
     x = float(fit.timebasis.coordinate(np.array([t]))[0])
     label = _state_label(fit, x)
     return Spectrum(w, value, low, high, FLUX_UNIT, label, x, fit.verdict.supported)
@@ -136,9 +176,9 @@ def difference_spectrum(fit: RatioFit, a, b, wavelength=None) -> Spectrum:
     w = default_wavelength() if wavelength is None else np.atleast_1d(np.asarray(wavelength, float))
     times = fit.timebasis.time_of(np.array([a, b], float))
     flux, error = _steady_value(fit.steady, w)
+    states, draws = _changed(fit, w, times, flux)
+    value = states[1] - states[0]
     change = np.diff(fit.ratio(w, times), axis=0)[0]
-    draws = np.diff(fit.ratio_draws(w, times), axis=1)[:, 0]
-    value = flux * change
-    low, high = _interval(value, flux * draws, error * np.abs(change))
+    low, high = _interval(value, draws[:, 1] - draws[:, 0], error * np.abs(change))
     label = f"{_state_label(fit, b)} minus {_state_label(fit, a).lower()}"
     return Spectrum(w, value, low, high, FLUX_UNIT, label, float(b), fit.verdict.supported)

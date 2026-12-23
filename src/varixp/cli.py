@@ -24,6 +24,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     report.add_argument("--out", type=Path, default=Path("."), help="output folder")
     report.add_argument("--no-animation", action="store_true")
+    report.add_argument(
+        "--smooth",
+        nargs="?",
+        const="auto",
+        metavar="DAYS",
+        help="for stars without a period: smooth change, on a timescale chosen from the data",
+    )
+    report.add_argument(
+        "--ignore-dpac-masks", action="store_true", help="keep samples that DPAC masked"
+    )
 
     period = commands.add_parser("period", help="search for periods in brightness and colour")
     period.add_argument("source_id")
@@ -46,7 +56,11 @@ def run(args: argparse.Namespace) -> None:
             vx.download_calibration()
         print(vx.find_calibration())
         return
-    star = vx.load(args.source_id, source=args.origin)
+    star = vx.load(
+        args.source_id,
+        source=args.origin,
+        dpac_masks=not getattr(args, "ignore_dpac_masks", False),
+    )
     args.out.mkdir(parents=True, exist_ok=True)
     stem = args.out / f"gaia_dr4_{star.source_id}"
     if args.command == "period":
@@ -57,6 +71,8 @@ def run(args: argparse.Namespace) -> None:
             print(f"  check {1 / frequency:.6f} d: {why}")
         return
     basis = star.periodic(args.period, args.epoch) if args.period else None
+    if args.smooth:
+        basis = vx.Smooth(args.smooth if args.smooth == "auto" else float(args.smooth))
     result = star.fit(basis)
     print(result.verdict)
     result.dashboard(f"{stem}.png")

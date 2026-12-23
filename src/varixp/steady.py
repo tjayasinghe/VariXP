@@ -281,7 +281,7 @@ def fit_steady(
     return SteadySpectrum(
         source_id=source_id,
         coefficients={b: f.coefficients for b, f in fits.items()},
-        covariances={b: _covariance(stacks[b], fits[b], floors[b], used) for b in fits},
+        covariances={b: covariance_of(stacks[b], fits[b], floors[b], used) for b in fits},
         floor=floors,
         scales={
             b: dict(zip(stacks[b].transit_id.tolist(), f.scale.tolist(), strict=True))
@@ -311,7 +311,7 @@ def _to_official(d: Stack, fit: Solution, used: set[int]) -> np.ndarray:
     return unit[:, None] * np.linalg.solve(scaled, right * unit[:, None])
 
 
-def _covariance(d: Stack, fit: Solution, floor: float, used: set[int]) -> np.ndarray:
+def covariance_of(d: Stack, fit: Solution, floor: float, used: set[int]) -> np.ndarray:
     """Formal covariance, raised where the typical transit misfits by more than its errors."""
     use = np.array([t in used for t in d.transit_id.tolist()])
     variance = d.error**2 + (floor * fit.model) ** 2

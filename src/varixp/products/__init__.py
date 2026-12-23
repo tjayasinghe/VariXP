@@ -2,6 +2,7 @@
 
 from .eclipses import depth_spectra
 from .lightcurves import light_curve
+from .local import local_spectra
 from .passbands import available_filters
 from .periodogram import chromatic_periodogram
 from .spectra import difference_spectrum, spectrum_at, steady_flux
@@ -12,6 +13,7 @@ __all__ = [
     "depth_spectra",
     "difference_spectrum",
     "light_curve",
+    "local_spectra",
     "spectrum_at",
     "steady_flux",
 ]

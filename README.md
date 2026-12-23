@@ -32,6 +32,7 @@ Then, from the command line or from Python:
 ```
 uv run varixp report 203551385701760
 uv run varixp period 203551385701760
+uv run varixp report 4285195248971297920 --smooth  # no period: an outburst or a slow change
 ```
 
 ```python
@@ -47,6 +48,7 @@ result = star.fit(vx.Periodic(0.2405))  # or your own: Eclipses, Template, Smoot
 result.verdict
 result.spectrum(phase=0.0)  # W m-2 nm-1, with a 68% interval
 result.depth_spectrum()
+result.local_spectra()  # the whole spectrum through time, when lines or bands change
 result.dashboard("star.pdf")
 result.animate("star.gif")
 result.report("star.html")  # one file that opens offline
@@ -55,6 +57,15 @@ result.report("star.html")  # one file that opens offline
 Spectra come from the Gaia Archive. If it does not answer within 45 seconds, VariXP reads ESA's bulk
 files, which hold stars brighter than G = 16.
 
+Two situations need a choice from you, and VariXP warns about both:
+
+- **Lines or bands change.** The colour model is smooth in wavelength, so it cannot follow them. Use
+  `local_spectra`, which refits the spectrum from the transits near each date or phase. The dashboard
+  and the time-lapse of a star without a period do this by themselves.
+- **A deep dip.** ESA's sample masks can remove the event itself. Repeat with
+  `vx.load(source_id, dpac_masks=False)` or `--ignore-dpac-masks`, and describe a short dip with
+  `vx.States`, not `vx.Smooth`.
+
 ## What it draws
 
 | RR Lyrae pulsation | A 1% colour change at G = 10 |
@@ -62,6 +73,12 @@ files, which hold stars brighter than G = 16.
 | ![RR Lyrae](docs/gallery/rr_lyrae.png) | ![Bright binary](docs/gallery/bright_binary.png) |
 | **Eclipsing binary** | **Constant star: no detection** |
 | ![Eclipsing binary](docs/gallery/eclipsing_binary.png) | ![Quiet star](docs/gallery/quiet_star.png) |
+| **Cepheid** | **Symbiotic star in outburst** |
+| ![Cepheid](docs/gallery/cepheid.png) | ![Outburst](docs/gallery/outburst.png) |
+
+The same outburst, as calibrated spectra through time:
+
+![Spectra of the outburst](docs/gallery/outburst_spectra.png)
 
 ## How it works
 
@@ -74,6 +91,22 @@ A colour change is called *supported* only if it predicts visits left out of the
 of 99 repeats with shuffled visit times. Each repeat chooses its settings again. The gain must also
 survive leaving out any one CCD strip. Unsupported results are labelled on every figure.
 
+## Published results, repeated
+
+`python scripts/benchmarks.py` downloads three stars and compares VariXP with published work.
+
+| Star | Compared with | Result |
+|---|---|---|
+| Cepheid 2020938380858128896 | Gaia's own BP − RP photometry | same colour curve: measured change / VariXP = 1.04 ± 0.01, scatter 4 mmag |
+| Symbiotic star 4285195248971297920 | the recipe in [DPAC's XP paper](https://arxiv.org/abs/2612.18888), run on the same spectra | medians agree within 0.3%, scatter 1 to 2%, from 550 to 980 nm (630 to 680 nm not compared); TiO bands span the same range of depth |
+| Dip star 420785642573832576 | dust slopes in [Wolk & Guillochon](https://arxiv.org/abs/2612.21476) | 0.22 (0.09 to 0.40) against 0.22 ± 0.19; 0.78 (0.55 to 0.97) against 0.87 ± 0.28 (0.51 ± 0.24 with the red edge); 0.99 (0.71 to 1.28) against 1.33 ± 0.56 |
+
+- The Cepheid's colour change is 4% smaller than the photometry gives. The cause is not known.
+- In the symbiotic star, Hα over continuum runs from 1.6 to 4.9 here and from 2.0 to 5.0 with the
+  DPAC recipe. The lines differ most when they are weak.
+- VariXP does not call the dip star's colour change *supported* (p = 0.1). Each state of the dip was
+  seen in one visit, so it cannot be tested on visits left out of the fit.
+
 ## Checks on real data
 
 | Check | Result |
@@ -82,7 +115,7 @@ survive leaving out any one CCD strip. Unsupported results are labelled on every
 | False detections: 60 stars*, 3 random periods each | 0 of 180 (threshold 1%) |
 | 1% colour slope added to the same 60 stars | found in 83% of bright, 75% of middling and 33% of faint stars (brightness thirds) |
 | 3% colour slope added to the same stars | found in 87%, 100% and 100%; median amplitude 94 to 99% of the truth |
-| 68% intervals on those slopes | contain the truth in 70% (1% slope) and 62% (3% slope) of trials |
+| 68% intervals on those slopes | contain the truth in 72% (1% slope) and 63% (3% slope) of trials |
 | Colour scatter of quiet stars, 400–500 against 750–900 nm | 6.5 mmag at G ≈ 11.5, 14.8 mmag at G ≈ 14.5 |
 | Calibrated spectra against ESA's DR3 mean spectra, 42 stars | level within 0.5% (scatter), average shape within about 1% from 440 to 950 nm |
 
@@ -98,7 +131,10 @@ measured the instrument's noise.
   tied to G photometry when that is available, and the result says so when it is not.
 - **Strong changes in bright stars**: 68% intervals are too narrow. They held the truth in 43% of
   23 trials with a 3% slope.
-- **Slow trends** (`Smooth`): shuffled visits cannot imitate slow calibration drift. Be careful.
+- **Slow trends** (`Smooth`): shuffled visits cannot imitate slow calibration drift. Be careful. The
+  curve can also overshoot next to a short, deep dip. VariXP warns when it misses whole visits.
+- **States seen in one visit**: 68% intervals are somewhat too wide. They held the truth in 76 to 92%
+  of 147 trials.
 - An eclipse depth is the light lost, not the spectrum of one star.
 - ESA lists known issues with DR4 epoch data. Check them before publishing.
 

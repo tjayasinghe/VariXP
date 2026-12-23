@@ -9,6 +9,7 @@ import numpy as np
 from scipy.interpolate import BSpline
 
 MAX_SMOOTH_TERMS = 60
+SMOOTH_INTERVALS = (1, 2, 4, 8, 16, 32)  # pieces of the time range tried by days="auto"
 
 
 def _wrap(phase) -> np.ndarray:
@@ -222,11 +223,14 @@ class Template(_InTime):
 class Smooth(_InTime):
     """Free, smooth change on a timescale of ``days``, for dips, outbursts and slow trends.
 
+    ``days="auto"`` lets :func:`fit_ratio` choose the timescale by predicting visits left out of
+    the fit. A timescale shorter than the gaps between visits cannot predict them.
+
     The time range is taken from the data by :func:`fit_ratio` unless ``start`` and ``stop`` are
     given. The reference state is the whole range, or ``quiescence=(start, stop)``.
     """
 
-    days: float
+    days: float | str = "auto"
     start: float | None = None
     stop: float | None = None
     quiescence: tuple[float, float] | None = None
@@ -241,7 +245,16 @@ class Smooth(_InTime):
         stop = time.max() if self.stop is None else self.stop
         return replace(self, start=float(start), stop=float(stop))
 
+    def choices(self, n_visits: int) -> list[Smooth]:
+        """Timescales to choose from, slowest first. Needs the time range."""
+        span = self.stop - self.start
+        most = min(MAX_SMOOTH_TERMS, n_visits / 2)
+        pieces = [n for n in SMOOTH_INTERVALS if n == 1 or n + 3 <= most]
+        return [replace(self, days=span / n * (1 + 1e-9)) for n in pieces]
+
     def _knots(self) -> np.ndarray:
+        if self.days == "auto":
+            raise ValueError('days="auto" is resolved by fit_ratio; give a number of days here')
         if self.start is None or self.stop is None:
             raise ValueError("Smooth needs a time range: call bind(time) or give start and stop")
         intervals = max(1, int(np.ceil((self.stop - self.start) / self.days)))

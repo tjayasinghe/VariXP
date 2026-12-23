@@ -9,7 +9,7 @@ import numpy as np
 from ..core import BANDS, BandSpectrum, LightCurve, RatioFit, SteadySpectrum, wavelength_basis
 from ..dispersion import to_wavelength
 from .passbands import GRID, Passband, resolve_passband
-from .spectra import calibrated_bases
+from .spectra import calibrated_bases, term_fluxes
 
 HUBER = 4.0
 MIN_COVERAGE = 0.5  # share of a passband that good samples must cover
@@ -38,17 +38,20 @@ class _Sampler:
     """How much of each passband each sample carries, and passband averages of the model."""
 
     mass: np.ndarray  # (n_passbands, n_grid), steady flux times passband weight, summing to one
+    weight: np.ndarray  # (n_passbands, n_grid)
+    total: np.ndarray  # (n_passbands,) steady flux in each passband
 
     @classmethod
     def build(cls, steady: SteadySpectrum, passbands: list[Passband]) -> _Sampler:
         bases = calibrated_bases(GRID)
         flux = np.concatenate([steady.official(b)[0] for b in BANDS]) @ bases
-        mass = np.array([p.weight for p in passbands]) * np.maximum(flux, 0)
+        weight = np.array([p.weight for p in passbands])
+        mass = weight * np.maximum(flux, 0)
         total = mass.sum(axis=1, keepdims=True)
         if np.any(total <= 0):
             dark = [p.label for p, m in zip(passbands, total[:, 0], strict=True) if m <= 0]
             raise ValueError(f"the steady spectrum has no flux in {', '.join(dark)}")
-        return cls(mass / total)
+        return cls(mass / total, weight, total[:, 0])
 
     def __post_init__(self):
         lo, hi = to_wavelength("rp", [0.0])[0], to_wavelength("bp", [0.0])[0]
@@ -68,9 +71,14 @@ class _Sampler:
         ends = [np.array([np.interp(s.pwl + d, pwl, c) for c in cumulative]) for d in (-0.5, 0.5)]
         return np.abs(ends[1] - ends[0])
 
-    def average(self, ratio: np.ndarray) -> np.ndarray:
-        """Passband averages of a ratio given on GRID: ``(n_time, n_passbands)``."""
-        return ratio @ self.mass.T
+    def average(self, values: np.ndarray) -> np.ndarray:
+        """Flux-weighted passband averages of values on GRID: ``(..., n_passbands)``."""
+        return values @ self.mass.T
+
+    def model(self, fit: RatioFit, time) -> np.ndarray:
+        """Flux in each passband relative to the steady spectrum: ``(n_time, n_passbands)``."""
+        terms = term_fluxes(fit, GRID) @ self.weight.T / self.total
+        return 1 + fit.timebasis.design(time) @ fit.coefficients @ terms
 
 
 def _sample_quality(s: BandSpectrum, model: np.ndarray, sigma: np.ndarray, ok: np.ndarray):
@@ -161,7 +169,7 @@ def light_curve(
         total, variance, coverage = parts.sum(axis=0)
         level = np.where(coverage >= MIN_COVERAGE, total / coverage, np.nan)
         formal = np.sqrt(variance) / coverage
-    shape = sampler.average(fit.ratio(GRID, time)) if fit else 1.0
+    shape = sampler.model(fit, time) if fit else 1.0
     systematic = sampler.average(systematic_floor(GRID)[None]) if systematics else 0.0
     flux = shape * level
     error = np.where(np.isfinite(flux), np.hypot(shape * formal, np.abs(flux) * systematic), np.nan)
@@ -169,7 +177,7 @@ def light_curve(
     curve = {}
     if fit:
         x = fit.timebasis.grid()
-        smooth = sampler.average(fit.ratio(GRID, fit.timebasis.time_of(x)))
+        smooth = sampler.model(fit, fit.timebasis.time_of(x))
         curve = {"timebasis": fit.timebasis, "model": smooth, "model_coordinate": x}
     return LightCurve(
         source_id=steady.source_id,

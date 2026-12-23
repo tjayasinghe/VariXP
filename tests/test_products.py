@@ -14,7 +14,7 @@ from varixp.products import (
     steady_flux,
 )
 from varixp.products.passbands import GRID, resolve_passband
-from varixp.products.spectra import calibrated_bases
+from varixp.products.spectra import calibrated_bases, term_fluxes
 from varixp.simulate import gaia_like_times, make_fit, make_spectra
 
 PASSBANDS = [(400, 500), (750, 900), "SDSS r", "Johnson V", "PS1 z"]
@@ -30,9 +30,9 @@ def example():
 def true_flux(fit, passbands):
     flux = steady_flux(fit.steady, GRID).value
     weight = np.array([resolve_passband(p).weight for p in passbands]) * np.maximum(flux, 0)
-    return (
-        fit.ratio(GRID, fit.time) @ (weight / weight.sum(1, keepdims=True)).T * fit.scale[:, None]
-    )
+    change = fit.timebasis.design(fit.time) @ fit.coefficients @ term_fluxes(fit, GRID)
+    raw = np.array([resolve_passband(p).weight for p in passbands])
+    return (1 + change @ raw.T / weight.sum(axis=1)) * fit.scale[:, None]
 
 
 def redraw(spectra, fit, seed):
@@ -155,7 +155,9 @@ def test_spectrum_at_phase_and_difference(example):
     w = np.array([450.0, 850.0])
     steady = steady_flux(fit.steady, w).value
     faint, bright = (spectrum_at(fit, phase=p, wavelength=w) for p in (0.0, 0.25))
-    np.testing.assert_allclose(faint.value, steady * fit.ratio(w, fit.timebasis.epoch)[0])
+    # Close to, but not equal to, the product: the change acts before the flux calibration.
+    expected = steady * fit.ratio(w, fit.timebasis.epoch)[0]
+    np.testing.assert_allclose(faint.value, expected, rtol=5e-3)
     assert np.all((faint.low < faint.value) & (faint.value < faint.high))
     assert faint.unit == "W m-2 nm-1" and faint.supported
     change = difference_spectrum(fit, 0.25, 0.0, wavelength=w)

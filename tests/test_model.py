@@ -76,6 +76,13 @@ def test_smooth_needs_a_range_and_refuses_too_much_detail():
         Smooth(5).bind([1700, 3500]).design([1800.0])
 
 
+def test_smooth_timescales_to_choose_from():
+    chosen = Smooth().bind([0.0, 1000.0]).choices(n_visits=37)
+    assert [c.n_terms for c in chosen] == [4, 5, 7, 11]  # slowest first, at most half the visits
+    with pytest.raises(ValueError, match="fit_ratio"):
+        Smooth().bind([0.0, 1000.0]).design([1.0])
+
+
 def test_visits_stay_whole_in_folds_and_shuffles():
     t = simulate.gaia_like_times(seed=3)
     visit = visit_labels(t)

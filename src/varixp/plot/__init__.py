@@ -8,6 +8,7 @@ from .figures import (
     plot_map,
     plot_periodogram,
     plot_quality,
+    plot_sequence,
     plot_spectra,
     plot_verdict,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "plot_map",
     "plot_periodogram",
     "plot_quality",
+    "plot_sequence",
     "plot_spectra",
     "plot_verdict",
     "save",

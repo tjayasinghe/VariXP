@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 import numpy as np
 
 from ..core import RatioFit, Spectrum
@@ -34,8 +36,15 @@ def _centres(fit: RatioFit) -> list[tuple[str, float]]:
         if basis.secondary_phase is not None:
             named.append(("Secondary eclipse", basis.secondary_phase))
         return named
-    kind = "Minimum at phase" if basis.periodic else "Minimum at day"
-    return [(f"{kind} {round(x, 2) + 0.0:.2f}", x) for x in model_minima(fit)]
+    minima = model_minima(fit)
+    if basis.periodic:
+        return [(f"Minimum at phase {round(x, 2) + 0.0:.2f}", x) for x in minima]
+    return [(f"Minimum on {_date(x)}", x) for x in minima]
+
+
+def _date(time: float) -> str:
+    day = datetime(2010, 1, 1) + timedelta(days=float(time))  # times count from BJD 2455197.5
+    return f"{day.day} {day:%b %Y}"
 
 
 def depth_spectra(fit: RatioFit, centres=None) -> list[Spectrum]:

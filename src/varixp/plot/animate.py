@@ -50,11 +50,15 @@ def animate_timelapse(
     *,
     frames: int = 96,
     fps: int = 12,
+    local: list[Spectrum] | None = None,
 ) -> Path:
     """Calibrated spectrum through real calendar dates, at a steady rate.
 
     Covers the whole pattern of change, within the dates that Gaia observed. The suffix sets the
     format. GIF always works. MP4 needs ``pip install "varixp[video]"``.
+
+    With ``local`` spectra, the film shows those, interpolated in time, in place of the smooth
+    model. Use them when bands or lines change.
     """
     if fit.timebasis.periodic:
         raise ValueError("This fit is periodic. Use animate_orbit.")
@@ -62,10 +66,14 @@ def animate_timelapse(
     lo, hi = max(grid.min(), seen.min()), min(grid.max(), seen.max())
     if lo >= hi:
         raise ValueError("No transits were taken during this pattern of change.")
-    return _animate(fit, light_curve, steady_flux, path, np.linspace(lo, hi, frames), fps)
+    if local:
+        dates = [s.coordinate for s in local]
+        lo, hi = max(lo, min(dates)), min(hi, max(dates))
+    moments = np.linspace(lo, hi, frames)
+    return _animate(fit, light_curve, steady_flux, path, moments, fps, local)
 
 
-def _animate(fit, light_curve, steady_flux, path, moments, fps) -> Path:
+def _animate(fit, light_curve, steady_flux, path, moments, fps, local=None) -> Path:
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix not in (".gif", ".mp4"):
@@ -78,7 +86,7 @@ def _animate(fit, light_curve, steady_flux, path, moments, fps) -> Path:
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     with st.style(9):
-        scene = _Scene(fit, light_curve, steady_flux, moments)
+        scene = _Scene(fit, light_curve, steady_flux, moments, local)
         images = map(scene.frame, range(len(moments)))
         (_write_gif if suffix == ".gif" else _write_mp4)(path, images, fps)
     return path
@@ -131,15 +139,18 @@ SIZE_PX = (round(SIZE[0] * 100), round(SIZE[1] * 100))
 class _Scene:
     """A figure whose moving parts are redrawn for each moment."""
 
-    def __init__(self, fit, light_curve, steady_flux, moments):
+    def __init__(self, fit, light_curve, steady_flux, moments, local=None):
         self.fit, self.moments, basis = fit, moments, fit.timebasis
         self.wavelength = w = steady_flux.wavelength
         self.factor, unit = st.scale_for(steady_flux.value, steady_flux.unit)
-        self.steady = steady_flux.value * self.factor
         times = basis.time_of(moments)
-        self.reference = fit.reference_ratio(w)
-        self.ratio = fit.ratio(w, times)
-        self.interval = np.percentile(fit.ratio_draws(w, times), [16, 84], axis=0)
+        reference, ratio = fit.reference_ratio(w), fit.ratio(w, times)
+        self.flux = self.factor * steady_flux.value * ratio  # at each moment
+        self.level = self.factor * steady_flux.value * reference  # in the reference state
+        self.relative = ratio / reference - 1
+        self.interval = np.percentile(fit.ratio_draws(w, times), [16, 84], axis=0) / reference - 1
+        if local:
+            self._follow(local, moments)
         self.x = fg._x(basis, moments)
 
         self.figure = Figure(figsize=SIZE, dpi=100)
@@ -172,11 +183,26 @@ class _Scene:
         self.figure.canvas.draw()
         self.background = self.figure.canvas.copy_from_bbox(self.figure.bbox)
 
+    def _follow(self, local, moments) -> None:
+        """Use local spectra, interpolated in time, and their average as the reference state."""
+        local = sorted(local, key=lambda s: s.coordinate)
+        dates = [s.coordinate for s in local]
+
+        def film(values):
+            return np.array([np.interp(moments, dates, column) for column in np.array(values).T]).T
+
+        self.flux = self.factor * film([s.value for s in local])
+        self.level = self.flux.mean(axis=0)
+        lit = np.where(self.level > 0.03 * self.level.max(), self.level, np.nan)
+        limits = [film([getattr(s, end) for s in local]) for end in ("low", "high")]
+        self.relative = self.flux / lit - 1
+        self.interval = self.factor * np.array(limits) / lit - 1
+
     def _spectrum_panel(self, ax, unit, light_curve) -> tuple:
-        flux = self.steady * np.concatenate([self.ratio, self.reference[None]])
-        ax.plot(self.wavelength, self.steady * self.reference, color=st.MUTED, lw=1.4)
+        top = max(self.flux.max(), self.level.max())
+        ax.plot(self.wavelength, self.level, color=st.MUTED, lw=1.4)
         (self.line,) = ax.plot([], [], color=st.INK, lw=2)
-        ax.set(xlim=(self.wavelength[0], self.wavelength[-1]), ylim=(0, 1.1 * flux.max()))
+        ax.set(xlim=(self.wavelength[0], self.wavelength[-1]), ylim=(0, 1.1 * top))
         ax.set(ylabel=f"Flux ({unit})")
         ax.tick_params(labelbottom=False)
         fg._passband_bars(ax, light_curve)
@@ -188,8 +214,8 @@ class _Scene:
         return "Calibrated spectrum", handles, not self.fit.verdict.supported, 0
 
     def _change_panel(self, ax) -> None:
-        relative = 100 * (self.interval / self.reference - 1)
-        lo, hi = min(relative.min(), 0), max(relative.max(), 0)
+        percent = 100 * self.interval[np.isfinite(self.interval)]
+        lo, hi = min(percent.min(), 0), max(percent.max(), 0)
         pad = 0.08 * (hi - lo)
         (self.change,) = ax.plot([], [], color=st.INK, lw=2)
         ax.axhline(0, color=st.MUTED, lw=1.4)
@@ -229,15 +255,15 @@ class _Scene:
     def frame(self, i: int) -> np.ndarray:
         """RGB image of moment ``i``."""
         canvas, w = self.figure.canvas, self.wavelength
-        flux, reference = self.steady * self.ratio[i], self.steady * self.reference
+        flux, reference = self.flux[i], self.level
         dash = (0, (1, 1.6)) if self.uncovered[i] else "-"
         self.line.set(xdata=w, ydata=flux, linestyle=dash)
-        self.change.set(xdata=w, ydata=100 * (self.ratio[i] / self.reference - 1), linestyle=dash)
+        self.change.set(xdata=w, ydata=100 * self.relative[i], linestyle=dash)
         for cursor in self.cursors:
             cursor.set_xdata([self.x[i]] * 2)
         self.clock.set_text(self._clock(i))
         color = st.BLUE if flux.mean() < reference.mean() else st.RED
-        low, high = 100 * (self.interval[:, i] / self.reference - 1)
+        low, high = 100 * self.interval[:, i]
         areas = [
             self.spectrum_axes.fill_between(w, flux, reference, color=color, alpha=0.18, lw=0),
             self.change_axes.fill_between(w, low, high, color=st.MUTED, alpha=0.4, lw=0),

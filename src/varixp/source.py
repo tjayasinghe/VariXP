@@ -24,7 +24,7 @@ from .core import (
 )
 from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
-from .quality import quality_report
+from .quality import mask_warnings, quality_report
 from .steady import fit_steady
 
 DEFAULT_WINDOWS = [(400.0, 500.0), (750.0, 900.0)]
@@ -51,21 +51,31 @@ def _optional(fetch, source_id: int, missing, what: str):
         return missing
 
 
-def load(source_id, source: str | Path = "auto", *, calibration=None) -> Source:
+def load(
+    source_id, source: str | Path = "auto", *, calibration=None, dpac_masks: bool = True
+) -> Source:
     """Get a star by its DR4 source id.
 
     ``source`` is "auto" (a copy you already have, the Gaia Archive, then ESA's bulk files),
-    "archive", "bulk" or the path of a local file.
+    "archive", "bulk" or the path of a local file. ``dpac_masks=False`` keeps samples that DPAC
+    masked as outliers. Its test can remove a real event, and the verdict warns when it may have.
     """
     source_id = parse_source_id(source_id)
-    return Source(io.load_epochs(source_id, source=source), source_id, calibration=calibration)
+    epochs = io.load_epochs(source_id, source=source)
+    return Source(epochs, source_id, calibration=calibration, dpac_masks=dpac_masks)
 
 
 class Source:
     """One star with its epoch spectra. Results are computed when first asked for."""
 
     def __init__(
-        self, epochs: pd.DataFrame, source_id=None, *, calibration=None, use_archive: bool = True
+        self,
+        epochs: pd.DataFrame,
+        source_id=None,
+        *,
+        calibration=None,
+        use_archive: bool = True,
+        dpac_masks: bool = True,
     ):
         """``use_archive=False`` keeps everything offline: no photometry, periods or summary."""
         ids = epochs["source_id"].unique()
@@ -79,6 +89,7 @@ class Source:
             raise ValueError(f"The table has no transits of Gaia DR4 {self.source_id}.")
         self._calibration = calibration
         self._use_archive = use_archive
+        self._dpac_masks = dpac_masks
 
     def __repr__(self) -> str:
         return f"<varixp.Source Gaia DR4 {self.source_id}, {len(self.epochs)} transits>"
@@ -88,7 +99,8 @@ class Source:
     @cached_property
     def spectra(self) -> list[BandSpectrum]:
         """Every usable transit with its instrument response."""
-        return build_spectra(self.epochs, find_calibration(self._calibration))[self.source_id]
+        path = find_calibration(self._calibration)
+        return build_spectra(self.epochs, path, dpac_masks=self._dpac_masks)[self.source_id]
 
     @cached_property
     def steady(self) -> SteadySpectrum:
@@ -125,6 +137,16 @@ class Source:
     def spectrum(self, wavelength=None) -> Spectrum:
         """Calibrated steady spectrum in W m-2 nm-1."""
         return products.steady_flux(self.steady, wavelength)
+
+    def local_spectra(self, times=None, width: float = 30.0, wavelength=None) -> list[Spectrum]:
+        """Calibrated spectra fitted only to transits within about ``width`` days of each time.
+
+        Use these when bands or lines change, which a smooth change of colour cannot follow.
+        ``times`` defaults to one per visit.
+        """
+        return products.local_spectra(
+            self.spectra, self.steady, times, width, wavelength=wavelength
+        )
 
     def lightcurves(self, passbands=DEFAULT_WINDOWS, fit: RatioFit | None = None) -> LightCurve:
         """Light curves in wavelength windows (nm) or named filters."""
@@ -197,6 +219,11 @@ class Source:
         """
         options.setdefault("anchor", self.anchor())
         fit = fit_ratio(self.spectra, self.steady, timebasis or self.timebasis(), **options)
+        if mask_warnings(self.spectra):
+            fit.verdict.warnings.append(
+                "DPAC masked data in the transits of unusual brightness, perhaps the event itself. "
+                "Compare with dpac_masks=False."
+            )
         return Analysis(self, fit)
 
 
@@ -228,12 +255,48 @@ class Analysis:
         """Calibrated spectrum at a time or phase, with a 68% interval."""
         return products.spectrum_at(self.fit, time=time, phase=phase, wavelength=wavelength)
 
+    def local_spectra(self, at=None, width: float | None = None, wavelength=None) -> list[Spectrum]:
+        """Calibrated spectra fitted only to nearby transits, so that bands and lines can change.
+
+        ``at`` holds phases if the fit is periodic, otherwise times. The default is ten phases, or
+        one time per visit. ``width`` is in cycles (default 0.05) or days (default 30).
+        """
+        basis = self.fit.timebasis
+        if basis.periodic:
+            at = np.linspace(0, 0.9, 10) if at is None else np.atleast_1d(np.asarray(at, float))
+        times = basis.time_of(at) if basis.periodic else at
+        out = products.local_spectra(
+            self.source.spectra,
+            self.fit.steady,
+            times,
+            width,
+            period=getattr(basis, "period", None),
+            wavelength=wavelength,
+            exclude=self.fit.transit_id[~self.fit.used].tolist(),
+        )
+        if basis.periodic:
+            for s, phase in zip(out, at, strict=True):
+                s.label, s.coordinate = f"Phase {phase:.2f}", float(phase)
+        return out
+
     def depth_spectrum(self, centres=None) -> list[Spectrum]:
         """Fraction of light lost against wavelength at each minimum."""
         return products.depth_spectra(self.fit, centres)
 
+    @property
+    def _use_local(self) -> bool:
+        return self.verdict.sharp and not self.fit.timebasis.periodic
+
     def key_spectra(self) -> list[Spectrum]:
-        """Calibrated spectra at the brightest and faintest points of the model."""
+        """Calibrated spectra at the brightest and faintest points of the model.
+
+        If bands or lines change in a star without a period, these are local spectra.
+        """
+        if self._use_local:
+            local = sorted(self.local_spectra(), key=lambda s: s.value.mean())
+            for s, name in ((local[-1], "Brightest"), (local[0], "Faintest")):
+                s.label = name
+            return [local[-1], local[0]]
         x = self.fit.timebasis.grid(200)
         level = self.fit.ratio(np.linspace(400, 950, 60), self.fit.timebasis.time_of(x)).mean(1)
         points = (("Brightest", x[level.argmax()]), ("Faintest", x[level.argmin()]))
@@ -271,6 +334,8 @@ class Analysis:
     def animate(self, path, **options) -> Path:
         """GIF or MP4 of the calibrated spectrum through the orbit, or through time."""
         draw = plot.animate_orbit if self.fit.timebasis.periodic else plot.animate_timelapse
+        if self._use_local:
+            options.setdefault("local", self.local_spectra())
         return draw(self.fit, self.lightcurves, self.source.spectrum(), path, **options)
 
     def report(self, path, animation: bool = True) -> Path:
@@ -280,5 +345,9 @@ class Analysis:
             "Is the colour change real?": plot.plot_verdict(self.verdict),
             "Data quality": plot.plot_quality(self.source.quality()),
         }
+        if not self.fit.timebasis.periodic:
+            local = self.local_spectra()
+            if len(local) > 1:
+                figures["Spectra through time"] = plot.plot_sequence(local)
         movie = self.animate(Path(path).with_suffix(".gif")) if animation else None
         return plot.write_report(path, figures, self.info, self.verdict, animation=movie)

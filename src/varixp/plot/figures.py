@@ -8,6 +8,9 @@ from itertools import pairwise
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize
+from matplotlib.dates import AutoDateLocator, DateFormatter
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, LogLocator
@@ -277,7 +280,8 @@ def plot_light_curve(light_curve: LightCurve, ax=None, *, width: str = "double")
 def _change(ratio, reference, quantity: str) -> np.ndarray:
     relative = ratio / reference
     if quantity == "colour":
-        relative = relative / relative.mean(axis=-1, keepdims=True)
+        level = np.maximum(relative.mean(axis=-1, keepdims=True), 1e-6)
+        return np.clip(100 * (relative / level - 1), -100, 100)  # no light, no colour
     return 100 * (relative - 1)
 
 
@@ -474,6 +478,43 @@ def plot_depth(spectra: list[Spectrum], ax=None, *, width: str = "double"):
 def plot_spectra(spectra: list[Spectrum], ax=None, *, width: str = "double"):
     """Calibrated spectra at several phases or dates, with 68% intervals."""
     return _single_spectra_panel(spectra, ax, width, _calibrated, "Calibrated spectra")
+
+
+def plot_sequence(spectra: list[Spectrum], ax=None, *, width: str = "double"):
+    """Many calibrated spectra in time order, from light (early) to dark (late)."""
+    if len(spectra) < 2:
+        raise ValueError("A sequence needs at least two spectra.")
+    own = ax is None
+    spectra = sorted(spectra, key=lambda s: s.coordinate)
+    dates = st.to_date([s.coordinate for s in spectra])
+    shade = Normalize(dates[0], dates[-1])
+    with st.style(_size(width)):
+        fig, ax = _start(ax, width, 3.6)
+        st.dress(ax)
+        top = np.concatenate([s.value for s in spectra])
+        factor, unit = st.scale_for(top, spectra[0].unit)
+        for s, date in zip(spectra, dates, strict=True):
+            (line,) = ax.plot(
+                s.wavelength, s.value * factor, color=st.ORDERED(shade(date)), lw=1.0, alpha=0.9
+            )
+            st.hover(line, s.label)
+        w = spectra[0].wavelength
+        ax.set(xlim=(w.min(), w.max()), xlabel="Wavelength (nm)", ylabel=f"Flux ({unit})")
+        ax.set_ylim(min(0, np.nanpercentile(top, 0.5) * factor), None)
+        ax.xaxis.set_major_locator(st.ticks(7))
+        cax = fig.add_axes([0.9, 0.2, 0.02, 0.6]) if own else None
+        bar = fig.colorbar(ScalarMappable(shade, st.ORDERED), cax=cax, ax=None if own else ax)
+        bar.outline.set_visible(False)
+        locator = AutoDateLocator(minticks=3, maxticks=7)
+        bar.ax.yaxis.set_major_locator(locator)
+        bar.ax.yaxis.set_major_formatter(DateFormatter("%b %Y"))
+        bar.ax.tick_params(length=0)
+        _finish(fig, ax, own, lambda: st.header(ax, "Calibrated spectra through time"), right=0.95)
+        if own:
+            box = ax.get_position()
+            inch = 1 / fig.get_figwidth()
+            cax.set_position([box.x1 + 0.12 * inch, box.y0, 0.1 * inch, box.height])
+    return fig
 
 
 # ----------------------------------------------------------------------------- periodogram

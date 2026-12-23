@@ -109,13 +109,19 @@ def _band_warnings(own: pd.DataFrame, band: str) -> list[str]:
     return out
 
 
+def mask_warnings(spectra: list[BandSpectrum]) -> list[str]:
+    """Signs that DPAC's outlier masks removed the event itself. Empty if there are none."""
+    found = [_mask_warning([s for s in spectra if s.band == b], b) for b in BANDS]
+    return [text for text in found if text]
+
+
 def _mask_warning(own: list[BandSpectrum], band: str) -> str | None:
     """Warn when DPAC masked more samples in transits far from the usual brightness.
 
     Brightness is the raw sum of the samples, because DPAC may have masked a whole transit.
     """
     total = np.array([np.nansum(s.flux) for s in own])
-    masked = np.array([s.dpac_masked.sum() >= MANY_MASKED for s in own])
+    masked = np.array([(s.dpac_masked & ~s.good).sum() >= MANY_MASKED for s in own])
     masked, total = masked[total > 0], total[total > 0]
     if len(total) < 20:
         return None
@@ -135,5 +141,5 @@ def _mask_warning(own: list[BandSpectrum], band: str) -> str | None:
         f"DPAC masked {band.upper()} samples in {100 * masked[far].mean():.0f}% of the transits "
         f"farthest from the usual brightness and {100 * masked[~far].mean():.0f}% of the rest. "
         "Its outlier test assumes that a source changes only in brightness, so real colour "
-        "changes may have been masked. Compare with build_spectra(..., dpac_masks=False)."
+        "changes may have been masked. Compare with varixp.load(source_id, dpac_masks=False)."
     )

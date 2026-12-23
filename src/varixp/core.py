@@ -166,6 +166,7 @@ class Verdict:
     n_visits: int
     stable: bool  # sign of the gain survives leaving out each detector configuration
     warnings: list[str] = field(default_factory=list)
+    sharp: bool = False  # bands or lines change too, which a smooth ratio cannot describe
 
     def __str__(self) -> str:
         detail = {1: "grey", 2: "a colour slope", 3: "slope and curvature"}.get(
