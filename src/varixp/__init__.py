@@ -26,6 +26,7 @@ _MODULES = (
     "model",
     "plot",
     "products",
+    "sed",
     "simulate",
     "steady",
 )

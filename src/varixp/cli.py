@@ -40,6 +40,23 @@ def build_parser() -> argparse.ArgumentParser:
     period.add_argument("--from", dest="origin", default="auto")
     period.add_argument("--out", type=Path, default=Path("."))
 
+    parameters = commands.add_parser(
+        "parameters", help="temperature, extinction, radius and luminosity"
+    )
+    parameters.add_argument("source_id")
+    parameters.add_argument("--from", dest="origin", default="auto")
+    parameters.add_argument("--out", type=Path, default=Path("."))
+    parameters.add_argument(
+        "--cycle", action="store_true", help="also follow them through the catalogue period"
+    )
+    parameters.add_argument(
+        "--extinction",
+        nargs=2,
+        type=float,
+        metavar=("A0", "ERROR"),
+        help="known extinction in magnitudes, for example from a dust map",
+    )
+
     calibration = commands.add_parser("calibration", help="show, set or download the ESA file")
     calibration.add_argument("--set", dest="path", type=Path)
     calibration.add_argument("--download", action="store_true", help="1.9 GB from ESA")
@@ -69,6 +86,16 @@ def run(args: argparse.Namespace) -> None:
         print(f"Best period: {1 / result.best_frequency:.6f} d")
         for frequency, why in result.aliases:
             print(f"  check {1 / frequency:.6f} d: {why}")
+        return
+    if args.command == "parameters":
+        found = star.parameters(extinction=tuple(args.extinction) if args.extinction else None)
+        print(found)
+        figure = vx.plot.plot_parameters(found, star.esa_parameters)
+        print(vx.plot.save(figure, f"{stem}_parameters.png"))
+        if args.cycle:
+            cycle = star.fit().parameters(found)
+            print(cycle)
+            print(vx.plot.save(vx.plot.plot_cycle(cycle), f"{stem}_cycle.png"))
         return
     basis = star.periodic(args.period, args.epoch) if args.period else None
     if args.smooth:

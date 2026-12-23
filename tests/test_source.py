@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import varixp as vx
@@ -66,6 +67,16 @@ def test_catalogue_description_becomes_a_model(eclipsing):
         source.timebasis()
     source.variability = [{"period": 0.5, "reference_time": 12.0}]
     assert source.timebasis().epoch == 12.0
+
+
+def test_parallax_carries_esa_correction():
+    source = star("showcase")
+    source.summary = {"parallax": 1.0, "parallax_error": 0.02, "tentative_parallax_bias": -0.07}
+    assert source.parallax == pytest.approx((1.07, 0.02))
+    source.summary = {**source.summary, "tentative_parallax_bias": np.nan}
+    assert source.parallax == pytest.approx((1.0, 0.02))
+    source.summary = {"parallax": np.nan, "parallax_error": np.nan}
+    assert source.parallax is None
 
 
 def test_source_ids_and_command_line_errors(capsys):
@@ -227,3 +238,25 @@ def test_brightness_is_an_average_over_the_g_band(quiet):
     weight = vx.products.passbands.resolve_passband("Gaia G").weight
     expected = terms @ weight / (terms[0] @ weight)
     np.testing.assert_allclose(vx.model.reduction.g_band_average(steady, k), expected, atol=0.005)
+
+
+def test_esa_mean_spectrum_is_calibrated_like_our_own(quiet, monkeypatch):
+    steady = quiet.steady
+    row = {"source_id": [quiet.source_id]}
+    for band in ("bp", "rp"):
+        c, v = steady.official(band)
+        error = np.sqrt(np.diag(v))
+        below = np.tril_indices(len(c), -1)
+        row[f"{band}_coefficients"], row[f"{band}_coefficient_errors"] = [c], [error]
+        row[f"{band}_coefficient_correlations"] = [(v / np.outer(error, error))[below]]
+    monkeypatch.setattr(vx.io, "fetch_mean_spectrum", lambda source_id: pd.DataFrame(row))
+    ours, esa = vx.products.steady_flux(steady), quiet.esa_mean()
+    np.testing.assert_allclose(esa.value, ours.value, rtol=1e-9)
+    np.testing.assert_allclose(esa.high - esa.low, ours.high - ours.low, rtol=1e-6)
+
+
+@pytest.mark.network
+def test_steady_spectrum_agrees_with_esa(quiet):
+    w = np.r_[np.arange(400.0, 625, 5), np.arange(690.0, 1000, 5)]  # not where BP meets RP
+    ratio = vx.products.steady_flux(quiet.steady, w).value / quiet.esa_mean(w).value
+    np.testing.assert_allclose(ratio, 1, atol=0.03)

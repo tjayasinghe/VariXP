@@ -12,13 +12,23 @@ from pathlib import Path
 import pandas as pd
 
 from . import archive, bulk, cache
-from .archive import ArchiveError, fetch_photometry, fetch_source, fetch_variability
+from .archive import (
+    ArchiveError,
+    fetch_esa_parameters,
+    fetch_infrared,
+    fetch_photometry,
+    fetch_source,
+    fetch_variability,
+)
 from .cache import cache_dir
 from .local import read_epochs
 
 __all__ = [
     "ArchiveError",
     "cache_dir",
+    "fetch_esa_parameters",
+    "fetch_infrared",
+    "fetch_mean_spectrum",
     "fetch_photometry",
     "fetch_source",
     "fetch_variability",
@@ -53,6 +63,18 @@ def load_epochs(source_id: int, source: str | Path = "auto", refresh: bool = Fal
     path = cache.entry(source, f"{source_id}_xp.parquet")
     if refresh or not path.exists():
         cache.write_frame(ROUTES[source](source_id), path)
+    return cache.read_frame(path)
+
+
+def fetch_mean_spectrum(source_id: int, refresh: bool = False) -> pd.DataFrame:
+    """ESA's own DR4 mean spectrum of one source: one row of coefficients, errors, correlations.
+
+    It comes from the bulk files, which hold every source that has one, and is kept in
+    :func:`cache_dir`. The first load transfers up to about 130 MB.
+    """
+    path = cache.entry("bulk", f"{int(source_id)}_xp_mean.parquet")
+    if refresh or not path.exists():
+        cache.write_frame(bulk.fetch_mean_spectrum(source_id), path)
     return cache.read_frame(path)
 
 

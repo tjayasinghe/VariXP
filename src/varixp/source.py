@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 from pathlib import Path
 
@@ -25,6 +26,14 @@ from .core import (
 from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
 from .quality import mask_warnings, quality_report
+from .sed import (
+    CoefficientData,
+    CycleParameters,
+    InfraredData,
+    StarParameters,
+    fit_cycle,
+    fit_star,
+)
 from .steady import fit_steady
 
 DEFAULT_WINDOWS = [(400.0, 500.0), (750.0, 900.0)]
@@ -114,6 +123,19 @@ class Source:
             return {}
         return _optional(io.fetch_source, self.source_id, {}, "the catalogue summary")
 
+    @property
+    def parallax(self) -> tuple[float, float] | None:
+        """Parallax and error in mas, after ESA's own correction (``tentative_parallax_bias``).
+
+        Without the correction, of about 0.07 mas, distances come out 7% too large at 1 kpc.
+        """
+        star = self.summary
+        value, error = star.get("parallax"), star.get("parallax_error")
+        if value is None or not error or not np.isfinite(value + error):
+            return None
+        bias = star.get("tentative_parallax_bias")
+        return value - (bias if bias is not None and np.isfinite(bias) else 0.0), error
+
     @cached_property
     def variability(self) -> list[dict]:
         """Entries in the DR4 variability tables: class, period and eclipse phases."""
@@ -157,6 +179,74 @@ class Source:
         return products.chromatic_periodogram(
             self.spectra, self.steady, minimum_frequency, maximum_frequency
         )
+
+    def esa_mean(self, wavelength=None) -> Spectrum:
+        """ESA's own DR4 mean spectrum, to check ``varixp.products.steady_flux`` against."""
+        return products.esa_mean_flux(io.fetch_mean_spectrum(self.source_id), wavelength)
+
+    @cached_property
+    def esa_parameters(self) -> dict:
+        """ESA's own temperature, extinction, radius and luminosity, where they exist."""
+        if not self._use_archive:
+            return {}
+        return _optional(io.fetch_esa_parameters, self.source_id, {}, "ESA's parameters")
+
+    def parameters(
+        self,
+        *,
+        extinction: tuple[float, float] | None = None,
+        metallicity: tuple[float, float] | None = None,
+        parallax: tuple[float, float] | None = None,
+        infrared: dict | None = None,
+        rv: float = 3.1,
+        grid=None,
+    ) -> StarParameters:
+        """Temperature, extinction, radius and luminosity, from model atmospheres.
+
+        Fits ESA's mean spectrum (or, offline, VariXP's steady spectrum) together with 2MASS and
+        WISE. The first call downloads the Castelli & Kurucz (2004) models, 43 MB, from STScI.
+
+        ``extinction`` (A0, for example from a dust map), ``metallicity`` and ``parallax`` (mas)
+        are ``(value, error)`` and replace the defaults. ``infrared`` is ``{"J": (magnitude,
+        error), ...}``, or ``{}`` to use the Gaia spectrum alone.
+        """
+        table, magnitudes = None, {}
+        if self._use_archive:
+            with ThreadPoolExecutor(3) as pool:  # the Archive is slow, so ask all at once
+                mean = pool.submit(
+                    _optional, io.fetch_mean_spectrum, self.source_id, None, "ESA's mean spectrum"
+                )
+                if infrared is None:
+                    found = pool.submit(
+                        _optional, io.fetch_infrared, self.source_id, {}, "2MASS and WISE"
+                    )
+                pool.submit(lambda: self.summary)
+            table = mean.result()
+            magnitudes = found.result() if infrared is None else {}
+        data = (
+            CoefficientData.from_steady(self.steady)
+            if table is None
+            else CoefficientData.from_esa(table)
+        )
+        bias = self.summary.get("tentative_parallax_bias")
+        uncorrected = parallax is None and (bias is None or not np.isfinite(bias))
+        parallax = parallax or self.parallax
+        options = {} if metallicity is None else {"metallicity": metallicity}
+        star = fit_star(
+            data,
+            parallax,
+            InfraredData.from_magnitudes(magnitudes if infrared is None else infrared),
+            extinction,
+            rv=rv,
+            grid=grid,
+            **options,
+        )
+        if uncorrected and "distance" in star.summary:
+            star.warnings.append(
+                "ESA gives no correction for this parallax. The distance may be too large, by "
+                "about 7% at 1 kpc and more beyond."
+            )
+        return star
 
     def timebasis(self) -> TimeBasis:
         """The DR4 catalogue's own description of this star's variability."""
@@ -279,6 +369,13 @@ class Analysis:
                 s.label, s.coordinate = f"Phase {phase:.2f}", float(phase)
         return out
 
+    def parameters(self, star: StarParameters | None = None, n: int = 60) -> CycleParameters:
+        """Temperature, radius and luminosity through the cycle, or through time.
+
+        ``star`` holds the steady parameters. By default they come from ``source.parameters()``.
+        """
+        return fit_cycle(self.fit, star or self.source.parameters(), n)
+
     def depth_spectrum(self, centres=None) -> list[Spectrum]:
         """Fraction of light lost against wavelength at each minimum."""
         return products.depth_spectra(self.fit, centres)
@@ -316,8 +413,8 @@ class Analysis:
         star = self.source.summary
         out = {"source_id": self.source.source_id}
         out["g_mag"], out["bp_rp"] = star.get("phot_g_mean_mag"), star.get("bp_rp")
-        parallax, error = star.get("parallax"), star.get("parallax_error")
-        if parallax and error and parallax > MIN_PARALLAX_SNR * error:
+        parallax, error = self.source.parallax or (0.0, 0.0)
+        if parallax > MIN_PARALLAX_SNR * error:
             out["distance"] = 1000 / parallax
         out["period"] = getattr(self.fit.timebasis, "period", None)
         return {key: value for key, value in out.items() if value is not None}

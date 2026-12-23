@@ -7,6 +7,8 @@ from functools import lru_cache
 import gaiaxpy as gx
 import numpy as np
 import pandas as pd
+from gaiaxpy.core.generic_functions import correlation_to_covariance
+from gaiaxpy.input_reader import input_correction
 
 from ..core import (
     BANDS,
@@ -67,6 +69,32 @@ def calibrated_bases(wavelength, limits=XP_COVERAGE) -> np.ndarray:
     return out
 
 
+@lru_cache(maxsize=1)
+def _corrections() -> dict:
+    return input_correction.prepare_corrections()
+
+
+def correct_coefficients(band: str, coefficients: np.ndarray) -> np.ndarray:
+    """ESA's small offset for DR4 coefficients, which ``gaiaxpy.calibrate`` applies by default.
+
+    It matters for faint stars: 0.9% below 450 nm at G = 15.5, and under 0.2% elsewhere.
+    """
+    return input_correction.correct_coefficients(coefficients, _corrections()[band], band)
+
+
+def mean_coefficients(table: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Corrected coefficients and covariance in each photometer of an ESA mean spectrum."""
+    row, out = table.iloc[0], {}
+    for band in BANDS:
+        c, error, correlation = (
+            np.asarray(row[f"{band}_{name}"], float)
+            for name in ("coefficients", "coefficient_errors", "coefficient_correlations")
+        )
+        covariance = correlation_to_covariance(correlation, error, 1.0)
+        out[band] = correct_coefficients(band, c), covariance
+    return out
+
+
 def _steady_value(steady: SteadySpectrum, wavelength) -> tuple[np.ndarray, np.ndarray]:
     """Flux and its standard error."""
     bases = np.split(calibrated_bases(wavelength), [_N_COEFFICIENTS["bp"]])
@@ -74,7 +102,7 @@ def _steady_value(steady: SteadySpectrum, wavelength) -> tuple[np.ndarray, np.nd
     flux, variance = 0.0, 0.0
     for band, f in pairs:
         coefficients, covariance = steady.official(band)
-        flux = flux + coefficients @ f
+        flux = flux + correct_coefficients(band, coefficients) @ f
         variance = variance + np.einsum("iw,ij,jw->w", f, covariance, f)
     return flux, np.sqrt(np.maximum(variance, 0))
 
@@ -83,13 +111,31 @@ def steady_flux(steady: SteadySpectrum, wavelength=None) -> Spectrum:
     """Calibrated steady spectrum in W m-2 nm-1, at the median brightness of the transits.
 
     ``wavelength`` in nm, from 336 to 1020 (default 380 to 1000 in steps of 2). The 68% interval
-    is statistical. It leaves out the uncertainty of Gaia's absolute flux scale: averaged over 42
-    stars, spectra agree with ESA's DR3 mean spectra to about 1% from 440 to 950 nm, but single
-    red stars differ by 5 to 15% below 620 nm.
+    is statistical. It leaves out the uncertainty of Gaia's absolute flux scale. Against
+    ESA's DR4 mean spectra the median difference of 97 stars is 0.9%, and 15 of them, mostly faint
+    or red, differ by more than 2%. From 636 to 680 nm spectra are 1 to 2% high, or 6% near 640 nm
+    in stars brighter than G = 11. See :func:`esa_mean_flux`.
     """
     w = default_wavelength() if wavelength is None else np.atleast_1d(np.asarray(wavelength, float))
     flux, error = _steady_value(steady, w)
     return Spectrum(w, flux, flux - error, flux + error, FLUX_UNIT, "Steady spectrum")
+
+
+def esa_mean_flux(table: pd.DataFrame, wavelength=None) -> Spectrum:
+    """ESA's DR4 mean spectrum in W m-2 nm-1, from :func:`varixp.io.fetch_mean_spectrum`.
+
+    ESA averages all transits as they are, so it weights bright states more than
+    :func:`steady_flux`, which gives every transit a free brightness. The two differ for stars
+    that change colour.
+    """
+    w = default_wavelength() if wavelength is None else np.atleast_1d(np.asarray(wavelength, float))
+    flux, variance, bands = 0.0, 0.0, mean_coefficients(table)
+    for band, f in zip(BANDS, np.split(calibrated_bases(w), [_N_COEFFICIENTS["bp"]]), strict=True):
+        c, covariance = bands[band]
+        flux = flux + c @ f
+        variance = variance + np.einsum("iw,ij,jw->w", f, covariance, f)
+    error = np.sqrt(np.maximum(variance, 0))
+    return Spectrum(w, flux, flux - error, flux + error, FLUX_UNIT, "ESA mean spectrum")
 
 
 def term_fluxes(fit: RatioFit, wavelength) -> np.ndarray:

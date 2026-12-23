@@ -30,6 +30,8 @@ from . import cache, schema
 BASE_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr4/"
 SPECTRA = "Golden_sample/XpEpochSpectrumGoldenSample"
 PHOTOMETRY = "Photometry/EpochPhotometry"
+MEAN_SPECTRA = "Spectroscopy/XpContinuousMeanSpectrum"
+MEAN_COLUMNS = ("coefficients", "coefficient_errors", "coefficient_correlations")
 CONNECTIONS = 6
 FOOTER_BYTES = 65536
 
@@ -49,6 +51,15 @@ def fetch_epochs(source_id: int) -> pd.DataFrame:
             'brighter than G = 16. Try source="archive".'
         )
     return schema.normalise(table.to_pandas(), schema.provenance("bulk", url))
+
+
+def fetch_mean_spectrum(source_id: int) -> pd.DataFrame:
+    """ESA's mean spectrum of one source, as one row of coefficients, errors and correlations."""
+    names = [f"{b}_{x}" for b in ("bp", "rp") for x in MEAN_COLUMNS]
+    table, _ = fetch_rows(MEAN_SPECTRA, source_id, ["source_id", *names])
+    if not table.num_rows:
+        raise KeyError(f"Gaia DR4 has no mean BP/RP spectrum of source {source_id}.")
+    return table.to_pandas()
 
 
 def fetch_rows(product: str, source_id: int, columns: list[str] | None = None):

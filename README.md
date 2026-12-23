@@ -33,6 +33,7 @@ Then, from the command line or from Python:
 uv run varixp report 203551385701760
 uv run varixp period 203551385701760
 uv run varixp report 4285195248971297920 --smooth  # no period: an outburst or a slow change
+uv run varixp parameters 6275814115655025024 --cycle  # temperature, dust, radius, luminosity
 ```
 
 ```python
@@ -48,11 +49,27 @@ result = star.fit(vx.Periodic(0.2405))  # or your own: Eclipses, Template, Smoot
 result.verdict
 result.spectrum(phase=0.0)  # W m-2 nm-1, with a 68% interval
 result.depth_spectrum()
+star.esa_mean()  # ESA's own mean spectrum, to check against
 result.local_spectra()  # the whole spectrum through time, when lines or bands change
 result.dashboard("star.pdf")
 result.animate("star.gif")
 result.report("star.html")  # one file that opens offline
 ```
+
+Temperature, extinction, radius and luminosity come from model atmospheres:
+
+```python
+found = star.parameters()  # ESA's mean spectrum, 2MASS and WISE, the parallax
+found["teff"], found.summary["radius"]  # median, and (median, low, high) at 68%
+star.parameters(extinction=(0.31, 0.05))  # A0 from a dust map: the best way to a better answer
+star.esa_parameters  # ESA's own values, to compare
+
+cycle = result.parameters(found)  # temperature and radius through the cycle
+vx.plot.plot_parameters(found, star.esa_parameters)
+vx.plot.plot_cycle(cycle)
+```
+
+The first call downloads the model atmospheres (43 MB) from STScI.
 
 Spectra come from the Gaia Archive. If it does not answer within 45 seconds, VariXP reads ESA's bulk
 files, which hold stars brighter than G = 16.
@@ -80,6 +97,13 @@ The same outburst, as calibrated spectra through time:
 
 ![Spectra of the outburst](docs/gallery/outburst_spectra.png)
 
+A quiet star's parameters, and an RR Lyrae star's temperature and radius through its cycle (two
+harmonics):
+
+![Spectrum, model and parameters](docs/gallery/parameters.png)
+
+<img src="docs/gallery/pulsation_parameters.png" alt="Temperature and radius of an RR Lyrae star" width="60%">
+
 ## How it works
 
 DR4 epoch spectra are only partly calibrated: each transit has its own wavelength sampling and
@@ -90,6 +114,18 @@ RP together with one brightness for each transit.
 A colour change is called *supported* only if it predicts visits left out of the fit better than all
 of 99 repeats with shuffled visit times. Each repeat chooses its settings again. The gain must also
 survive leaving out any one CCD strip. Unsupported results are labelled on every figure.
+
+### Temperature, dust, radius and luminosity
+
+VariXP takes the flux of a [Castelli & Kurucz (2004)](https://archive.stsci.edu/hlsp/reference-atlases)
+model star, adds dust with the Fitzpatrick (1999) law, and passes it through ESA's own instrument
+simulator. It compares the result with the coefficients of ESA's mean spectrum, using their full
+covariance, and with 2MASS and WISE. The parallax, with ESA's own correction, turns the size on the sky
+into a radius.
+
+Through a cycle, dust, metallicity and mass stay fixed. Only the *change* from the mean spectrum is
+fitted, so constant errors in the calibration and the models cancel. That is why a change of temperature
+is known far better than the temperature itself.
 
 ## Published results, repeated
 
@@ -119,7 +155,14 @@ survive leaving out any one CCD strip. Unsupported results are labelled on every
 | Size of those slopes | median 99 to 100% of the truth |
 | Intervals on those slopes, 480 fresh trials | the 68% interval held the truth in 66%, the 95% interval in 93% |
 | Colour scatter of quiet stars, 400–500 against 750–900 nm | 6.5 mmag at G ≈ 11.5, 14.8 mmag at G ≈ 14.5 |
-| Calibrated spectra against ESA's DR3 mean spectra, 42 stars | level within 0.5% (scatter), average shape within about 1% from 440 to 950 nm |
+| Calibrated spectra against ESA's DR4 mean spectra, 97 stars with BP − RP from 0 to 3.3 | shape within 0.9% (median star, 450 to 950 nm without 625 to 690 nm), brightness within 0.1%; 54 of 97 stars within 1%, 15 differ by more than 2%, mostly faint or red |
+| Parameters against ESA's own, 79 stars above 4,000 K | median difference and scatter: temperature +0.8% ± 1.8%, A0 +0.01 ± 0.08 mag, radius −1.8% ± 2.5%, luminosity +2% ± 6%; 74 of 79 temperatures within 5% |
+| The same, 22 stars below 4,000 K | temperature +3% ± 3%, A0 +0.24 ± 0.21 mag, radius −7% ± 5%; the models miss these spectra by about 11% |
+| Pulsations added to 55 real stars: temperature changes of 190 to 690 K, radius changes of 2 to 12% | 51 unflagged stars: median size 101% of the truth in temperature and 103% in radius, typical error 9 K and 0.35%; the 68% intervals held the true curves 83% and 76% of the time |
+
+ESA's parameters come from the same Gaia spectra, so the comparison tests the method, not the truth. The
+pulsations were made with the same model atmospheres as the fit, so they do not test the models. Trials
+on 24 of the 55 stars set part of the error bars.
 
 \* Picked at random and never used to develop the detection test. Some may be among the 179 stars that
 measured the instrument's noise. Other trials with the same stars set how much intervals are widened
@@ -128,8 +171,14 @@ measured the instrument's noise. Other trials with the same stars set how much i
 ## Known limits
 
 - **Bright stars** (about G < 11): calibrated spectra show a false spike near 640 nm of about 10%,
-  where BP hands over to RP. GaiaXPy's own matrices give 11 to 19%.
-- **Red stars**: single spectra differ from DR3 by 5 to 15% below 620 nm. The cause is not known.
+  where BP hands over to RP. GaiaXPy's own epoch matrices give 10 to 20%. ESA's mean spectra do not
+  have it.
+- **Where BP meets RP** (636 to 680 nm), other stars are 1 to 2% brighter than in ESA's mean spectra.
+- **Faint red stars**: single wavelengths can differ from ESA's mean spectrum by 5 to 25% below 520 nm,
+  where these stars give little light. The error bars there are 4 to 11%.
+- **Changing stars**: the steady spectrum is not ESA's mean, because VariXP gives every transit a free
+  brightness. In the showcase binary they differ by 3 to 5%, and averaging explains about half of that. The
+  rest is not explained.
 - **Total depth** of a change that is equal at all wavelengths relies on the brightness scale. It is
   tied to G photometry when that is available, and the result says so when it is not.
 - **Slow trends** (`Smooth`): shuffled visits cannot imitate slow calibration drift. Be careful. The
@@ -137,10 +186,23 @@ measured the instrument's noise. Other trials with the same stars set how much i
 - **States seen in one visit**: 68% intervals are too wide. They held the truth in 78 to 96% of 245
   trials.
 - An eclipse depth is the light lost, not the spectrum of one star.
+- **Temperature and dust** look alike in one spectrum. A few stars allow two very different answers, and
+  VariXP then warns. No dust map is built in, so pass `extinction=(value, error)` when you have one.
+- **Cool stars**: below about 4,000 K the model atmospheres misfit, and the parameters are rough.
+- **Eclipsing stars** are fitted as one star. Their temperature and radius through the cycle are not
+  physical, and VariXP says so.
+- **Bumps in a radius curve** depend on the number of harmonics. In the RR Lyrae star, one to six
+  harmonics predict new visits equally well. The size of its radius change runs from 2.0 to 3.5%.
+- **The largest changes in radius** are less certain than their error bars say: 61% of those intervals
+  held the truth, not 68%.
+- **The Cepheid's radius** comes out at 88 ± 3 solar radii (ESA: 97). The published
+  [period–radius relation](https://arxiv.org/abs/2602.11994) gives about 55 at 7.38 days. The distance or
+  the star's class may be wrong. This is not explained.
 - ESA lists known issues with DR4 epoch data. Check them before publishing.
 
 ## Credits
 
 This work uses data from the European Space Agency mission Gaia, processed by the Gaia Data
 Processing and Analysis Consortium (DPAC), and the GaiaXPy package. Please cite both, and
-[VariXP](CITATION.cff). BSD 3-clause licence.
+[VariXP](CITATION.cff). If you use stellar parameters, also cite Castelli & Kurucz (2004), Fitzpatrick
+(1999), 2MASS and WISE. BSD 3-clause licence.

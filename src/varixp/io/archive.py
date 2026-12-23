@@ -8,6 +8,7 @@ import re
 import time
 import warnings
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 
 import numpy as np
@@ -32,6 +33,7 @@ SOURCE_COLUMNS = (
     "bp_rp",
     "parallax",
     "parallax_error",
+    "tentative_parallax_bias",  # to subtract, see Source.parallax
     "ruwe",
 )
 
@@ -237,7 +239,92 @@ def fetch_source(source_id: int, refresh: bool = False) -> dict:
             )
         return {name: found[name].iloc[0].item() for name in SOURCE_COLUMNS}
 
-    return _cached_json(f"{source_id}_source.json", download, refresh)
+    name = f"{source_id}_source.json"
+    found = _cached_json(name, download, refresh)
+    if set(SOURCE_COLUMNS) - set(found):  # saved by an older version
+        found = _cached_json(name, download, True)
+    return found
+
+
+_INFRARED = """SELECT {columns} FROM gaiadr4.dr3_neighbourhood AS n
+JOIN gaiadr3.{match} AS x ON x.source_id = n.dr3_source_id
+JOIN gaiadr1.{table} AS t ON t.designation = x.original_ext_source_id
+WHERE n.source_id = {source_id} ORDER BY n.angular_distance"""
+_SURVEYS = (  # crossmatch, table, acceptable quality flags, {filter: (magnitude, error)}
+    (
+        "tmass_psc_xsc_best_neighbour",
+        "tmass_original_valid",
+        "ABCD",
+        {"J": ("j_m", "j_msigcom"), "H": ("h_m", "h_msigcom"), "Ks": ("ks_m", "ks_msigcom")},
+    ),
+    (
+        "allwise_best_neighbour",
+        "allwise_original_valid",
+        "ABC",
+        {"W1": ("w1mpro", "w1mpro_error"), "W2": ("w2mpro", "w2mpro_error")},
+    ),
+)
+
+
+def fetch_infrared(source_id: int, refresh: bool = False) -> dict[str, list[float]]:
+    """2MASS and WISE photometry: ``{"J": [magnitude, error], ...}``, only good measurements.
+
+    Uses ESA's DR3 crossmatches, because DR4 has none. Empty if there is no match.
+    """
+    source_id = int(source_id)
+
+    def survey(match: str, table: str, good: str, filters: dict) -> dict[str, list[float]]:
+        columns = [f"t.{name}" for pair in filters.values() for name in pair]
+        wise = "t.cc_flags" if match.startswith("allwise") else "'0000' AS cc_flags"
+        query = _INFRARED.format(
+            columns=", ".join([*columns, "t.ph_qual", wise]),
+            match=match,
+            table=table,
+            source_id=source_id,
+        )
+        found, out = tap(query), {}
+        if found.empty:
+            return out
+        row = found.iloc[0]
+        flags = str(row["cc_flags"]).zfill(4)  # a CSV reader may turn "0000" into 0
+        for k, (name, (mag, error)) in enumerate(filters.items()):
+            ok = str(row["ph_qual"])[k] in good and flags[k] == "0"
+            if ok and np.isfinite(row[mag]) and np.isfinite(row[error]):
+                out[name] = [float(row[mag]), float(row[error])]
+        return out
+
+    def download() -> dict[str, list[float]]:
+        with ThreadPoolExecutor(len(_SURVEYS)) as pool:
+            parts = list(pool.map(lambda survey_: survey(*survey_), _SURVEYS))
+        return {name: value for part in parts for name, value in part.items()}
+
+    return _cached_json(f"{source_id}_infrared.json", download, refresh)
+
+
+ESA_PARAMETERS = {
+    "teff": "teff_gspphot",
+    "logg": "logg_gspphot",
+    "metallicity": "mh_gspphot",
+    "a0": "azero_gspphot",
+    "radius": "radius_gspphot",
+    "distance": "distance_gspphot",
+    "luminosity": "lum_flame",
+}
+
+
+def fetch_esa_parameters(source_id: int, refresh: bool = False) -> dict[str, float]:
+    """ESA's own parameters from ``gaiadr4.ap_xp``, to compare with. Empty if there are none."""
+    source_id = int(source_id)
+
+    def download() -> dict[str, float]:
+        columns = ", ".join(ESA_PARAMETERS.values())
+        found = tap(f"SELECT {columns} FROM gaiadr4.ap_xp WHERE source_id = {source_id}")
+        if found.empty:
+            return {}
+        row = {name: float(found[column].iloc[0]) for name, column in ESA_PARAMETERS.items()}
+        return {name: value for name, value in row.items() if np.isfinite(value)}
+
+    return _cached_json(f"{source_id}_parameters.json", download, refresh)
 
 
 def fetch_variability(source_id: int, refresh: bool = False) -> list[dict]:
