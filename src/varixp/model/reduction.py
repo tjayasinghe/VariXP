@@ -1,0 +1,177 @@
+"""Reduce every transit to a few small matrices, once, so that refitting is cheap.
+
+A transit with samples ``y`` is described by ``y = G a``, where column ``m`` of ``G`` is the
+steady spectrum times smooth wavelength function ``m``, seen through the instrument. The ratio
+model says ``a = s (g + r^T H(t))``: ``s`` is the brightness scale and ``g`` the vector that gives
+a ratio of one. Everything later needs only ``G^T W G``, ``G^T W y`` and ``y^T W y``.
+
+The weights ``W`` come from a free smooth fit to each transit. They never look at time, so
+shuffling times later cannot change them. They are scaled so that a typical transit has a misfit
+of one per sample, because quoted errors can be several times too small for bright stars.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import pairwise
+
+import numpy as np
+
+from ..core import BANDS, BandSpectrum, SteadySpectrum, wavelength_basis
+
+MIN_GOOD_SAMPLES = 30
+HUBER = 3.0
+SPIKE = 10.0  # samples this many sigma from a smooth spectrum are ignored
+MAX_SPIKES = 0.2  # a transit with a larger fraction of them is unusable
+WEIGHT_TERMS = 8  # wavelength terms of the free fit that sets sample weights
+MISFIT_FACTOR = 5.0  # a transit this many times worse than the median is unusable
+MIN_BRIGHTNESS = 0.05  # of the steady spectrum; fainter transits say nothing about colour
+G_BAND_SPLIT = 650.0  # nm; G-band light is taken as BP below this and RP above
+
+
+@dataclass(eq=False)
+class Reduced:
+    """All transits seen by both photometers. ``P``, ``b`` and ``g_band`` are keyed by the
+    number of wavelength terms."""
+
+    transit_id: np.ndarray  # (n,)
+    time: np.ndarray  # (n,)
+    strip: np.ndarray  # (n, 2) field of view and CCD row
+    n_samples: np.ndarray  # (n,)
+    misfit: np.ndarray  # (n,) robust misfit per sample of the free smooth fit
+    yy: np.ndarray  # (n,)
+    P: dict[int, np.ndarray]  # (n, K, K)
+    b: dict[int, np.ndarray]  # (n, K)
+    g_band: dict[int, np.ndarray]  # (K,), G-band average of each wavelength function
+    dropped: dict[int, tuple[float, str]]  # transit_id -> (time, reason)
+
+    def subset(self, keep: np.ndarray) -> Reduced:
+        return Reduced(
+            self.transit_id[keep],
+            self.time[keep],
+            self.strip[keep],
+            self.n_samples[keep],
+            self.misfit[keep],
+            self.yy[keep],
+            {k: v[keep] for k, v in self.P.items()},
+            {k: v[keep] for k, v in self.b.items()},
+            self.g_band,
+            self.dropped,
+        )
+
+
+def unit_ratio(k: int) -> np.ndarray:
+    """Coefficients ``g`` for which the wavelength basis sums to one."""
+    return np.eye(k)[0] if k <= 3 else np.ones(k)
+
+
+def _band_block(s: BandSpectrum, steady: SteadySpectrum, terms: list[int]):
+    """Unweighted design for every basis, data, inverse error and G-band membership."""
+    h0 = s.basis @ steady.coefficients[s.band]
+    basis = np.hstack([wavelength_basis(s.u_wavelength, k) for k in terms])
+    design = s.response @ (h0[:, None] * basis)
+    model = s.response @ h0
+    variance = s.error**2 + (steady.floor[s.band] * model) ** 2
+    ok = s.good & np.isfinite(s.flux) & np.isfinite(variance) & (variance > 0)
+    in_g = s.wavelength < G_BAND_SPLIT if s.band == "bp" else s.wavelength >= G_BAND_SPLIT
+    g_sum = design[in_g].sum(axis=0), model[in_g].sum()
+    return design[ok], s.flux[ok], 1 / np.sqrt(variance[ok]), g_sum
+
+
+def _robust_weights(G: np.ndarray, y: np.ndarray, band: np.ndarray):
+    """Weights of the samples of one transit, from a free smooth fit.
+
+    Returns square-root weights, the misfit per sample before weighting, and after. Outliers count
+    less, spikes count nothing, and a photometer whose misfit exceeds its quoted errors is weakened
+    as a whole.
+    """
+    model = G @ unit_ratio(G.shape[1])
+    typical = np.array([np.median(y[band == i] / model[band == i]) for i in (0, 1)])[band]
+    z = np.abs(y - typical * model)
+    for _ in range(6):
+        spread = np.array([max(1.0, 1.48 * np.median(z[band == i])) for i in (0, 1)])[band]
+        w = np.sqrt(1 / np.maximum(1, z / spread / HUBER)) / spread
+        coefficients = np.linalg.lstsq(G * w[:, None], y * w, rcond=1e-8)[0]
+        z = np.abs(y - G @ coefficients)
+    w[z > SPIKE * spread] = 0
+    kept = z[w > 0]
+    raw = np.mean(np.where(kept < HUBER, kept**2, 2 * HUBER * kept - HUBER**2))
+    return w, float(raw), float(np.sum((w * z) ** 2) / len(kept))
+
+
+def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) -> Reduced:
+    """Reduce transits for every number of wavelength terms in ``terms``.
+
+    Transits are judged afresh here, not taken from ``steady.rejected``: a few spikes are removed
+    from a transit that is otherwise good, which matters when it is one of few in an eclipse.
+    """
+    terms = sorted(set(terms))
+    every = [*terms, WEIGHT_TERMS]
+    edges = np.cumsum([0, *every])
+    pairs: dict[int, dict[str, BandSpectrum]] = defaultdict(dict)
+    for s in spectra:
+        pairs[s.transit_id][s.band] = s
+    rows, sums, remaining, dropped = [], [], [], {}
+    for tid, pair in sorted(pairs.items(), key=lambda kv: next(iter(kv[1].values())).time):
+        time = next(iter(pair.values())).time
+        if len(pair) < 2:
+            dropped[tid] = (time, f"only {next(iter(pair)).upper()} was observed")
+            continue
+        blocks = [_band_block(pair[band], steady, every) for band in BANDS]
+        few = [
+            b.upper() for b, x in zip(BANDS, blocks, strict=True) if len(x[1]) < MIN_GOOD_SAMPLES
+        ]
+        if few:
+            dropped[tid] = (time, f"fewer than {MIN_GOOD_SAMPLES} good samples in {few[0]}")
+            continue
+        inverse_error = np.concatenate([x[2] for x in blocks])
+        G = np.concatenate([x[0] for x in blocks]) * inverse_error[:, None]
+        y = np.concatenate([x[1] for x in blocks]) * inverse_error
+        band = np.repeat([0, 1], [len(x[1]) for x in blocks])
+        w, misfit, left = _robust_weights(G[:, edges[-2] :], y, band)
+        spikes = np.mean(w == 0)
+        if spikes > MAX_SPIKES:
+            dropped[tid] = (
+                time,
+                f"{100 * spikes:.0f}% of its samples are far from any smooth spectrum",
+            )
+            continue
+        G, y = G * w[:, None], y * w
+        grey = G[:, : edges[1]] @ unit_ratio(terms[0])
+        brightness = (grey @ y) / (grey @ grey)
+        if brightness < MIN_BRIGHTNESS:
+            dropped[tid] = (time, f"almost no light ({100 * brightness:.1f}% of the usual flux)")
+            continue
+        c = pair["bp"].config
+        parts = [G[:, i:j] for i, j in pairwise(edges[:-1])]
+        P = [part.T @ part for part in parts]
+        b = [part.T @ y for part in parts]
+        rows.append((tid, time, (c.fov, c.row), np.sum(w > 0), misfit, y @ y, P, b))
+        remaining.append(left)
+        total = sum(x[3][1] for x in blocks)
+        sums.append(sum(x[3][0] for x in blocks) / total)
+    if not rows:
+        raise ValueError("no transit has usable samples in both BP and RP")
+    tid, time, strip, n, misfit, yy, P, b = zip(*rows, strict=True)
+    g_band = np.median(sums, axis=0)
+    unit = np.median(remaining)
+    reduced = Reduced(
+        transit_id=np.array(tid, np.int64),
+        time=np.array(time),
+        strip=np.array(strip),
+        n_samples=np.array(n, float),
+        misfit=np.array(misfit),
+        yy=np.array(yy) / unit,
+        P={k: np.array([p[i] for p in P]) / unit for i, k in enumerate(terms)},
+        b={k: np.array([v[i] for v in b]) / unit for i, k in enumerate(terms)},
+        g_band={k: g_band[edges[i] : edges[i + 1]] for i, k in enumerate(terms)},
+        dropped=dropped,
+    )
+    typical = np.median(reduced.misfit)
+    bad = reduced.misfit > MISFIT_FACTOR * typical
+    for i in np.flatnonzero(bad):
+        times = f"misfit {reduced.misfit[i] / typical:.0f} times the typical value"
+        reason = f"no smooth change of the steady spectrum fits its shape ({times})"
+        dropped[int(reduced.transit_id[i])] = (float(reduced.time[i]), reason)
+    return reduced.subset(~bad)

@@ -1,0 +1,73 @@
+"""Command line: ``varixp report 203551385701760``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="varixp", description="Time-resolved spectroscopy with Gaia DR4 epoch XP spectra."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    report = commands.add_parser("report", help="fit a star and write figures and a report")
+    report.add_argument("source_id")
+    report.add_argument("--period", type=float, help="days (default: from the DR4 catalogue)")
+    report.add_argument(
+        "--epoch", type=float, help="time of phase zero, days (default: deepest minimum)"
+    )
+    report.add_argument(
+        "--from", dest="origin", default="auto", help="auto, archive, bulk or a local file"
+    )
+    report.add_argument("--out", type=Path, default=Path("."), help="output folder")
+    report.add_argument("--no-animation", action="store_true")
+
+    period = commands.add_parser("period", help="search for periods in brightness and colour")
+    period.add_argument("source_id")
+    period.add_argument("--from", dest="origin", default="auto")
+    period.add_argument("--out", type=Path, default=Path("."))
+
+    calibration = commands.add_parser("calibration", help="show, set or download the ESA file")
+    calibration.add_argument("--set", dest="path", type=Path)
+    calibration.add_argument("--download", action="store_true", help="1.9 GB from ESA")
+    return parser
+
+
+def run(args: argparse.Namespace) -> None:
+    import varixp as vx
+
+    if args.command == "calibration":
+        if args.path:
+            vx.set_calibration(args.path)
+        elif args.download:
+            vx.download_calibration()
+        print(vx.find_calibration())
+        return
+    star = vx.load(args.source_id, source=args.origin)
+    args.out.mkdir(parents=True, exist_ok=True)
+    stem = args.out / f"gaia_dr4_{star.source_id}"
+    if args.command == "period":
+        result = star.periodogram()
+        vx.plot.save(vx.plot.plot_periodogram(result), f"{stem}_periodogram.png")
+        print(f"Best period: {1 / result.best_frequency:.6f} d")
+        for frequency, why in result.aliases:
+            print(f"  check {1 / frequency:.6f} d: {why}")
+        return
+    basis = star.periodic(args.period, args.epoch) if args.period else None
+    result = star.fit(basis)
+    print(result.verdict)
+    result.dashboard(f"{stem}.png")
+    print(result.report(f"{stem}.html", animation=not args.no_animation))
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        run(args)
+    except (LookupError, ValueError, OSError) as error:
+        print(f"varixp: {error}", file=sys.stderr)
+        return 1
+    return 0

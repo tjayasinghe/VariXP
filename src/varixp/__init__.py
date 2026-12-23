@@ -1,0 +1,46 @@
+"""VariXP: time-resolved spectroscopy with Gaia DR4 epoch BP/RP spectra."""
+
+from importlib import import_module
+
+__version__ = "0.1.0.dev0"
+
+_HOME = {
+    "Analysis": "source",
+    "Source": "source",
+    "load": "source",
+    "Eclipses": "model",
+    "Periodic": "model",
+    "Smooth": "model",
+    "States": "model",
+    "Template": "model",
+    "available_filters": "products",
+    "download_calibration": "calibration",
+    "find_calibration": "calibration",
+    "set_calibration": "calibration",
+}
+_MODULES = (
+    "calibration",
+    "core",
+    "instrument",
+    "io",
+    "model",
+    "plot",
+    "products",
+    "simulate",
+    "steady",
+)
+
+__all__ = [*_HOME, *_MODULES]
+
+
+def __getattr__(name: str):
+    """Load parts on first use, so that ``import varixp`` is quick."""
+    if name in _HOME:
+        return getattr(import_module(f"{__name__}.{_HOME[name]}"), name)
+    if name in _MODULES:
+        return import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted([*globals(), *__all__])
