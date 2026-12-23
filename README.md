@@ -97,11 +97,12 @@ survive leaving out any one CCD strip. Unsupported results are labelled on every
 
 | Star | Compared with | Result |
 |---|---|---|
-| Cepheid 2020938380858128896 | Gaia's own BP − RP photometry | same colour curve: measured change / VariXP = 1.04 ± 0.01, scatter 4 mmag |
+| Cepheid 2020938380858128896 | Gaia's own photometry | measured change / VariXP: 1.000 ± 0.002 in G, 1.000 ± 0.003 in RP, 1.013 ± 0.004 in BP, 1.04 ± 0.01 in BP − RP; scatter 2 to 4 mmag |
 | Symbiotic star 4285195248971297920 | the recipe in [DPAC's XP paper](https://arxiv.org/abs/2612.18888), run on the same spectra | medians agree within 0.3%, scatter 1 to 2%, from 550 to 980 nm (630 to 680 nm not compared); TiO bands span the same range of depth |
-| Dip star 420785642573832576 | dust slopes in [Wolk & Guillochon](https://arxiv.org/abs/2612.21476) | 0.22 (0.09 to 0.40) against 0.22 ± 0.19; 0.78 (0.55 to 0.97) against 0.87 ± 0.28 (0.51 ± 0.24 with the red edge); 0.99 (0.71 to 1.28) against 1.33 ± 0.56 |
+| Dip star 420785642573832576 | dust slopes in [Wolk & Guillochon](https://arxiv.org/abs/2612.21476) | 0.24 (0.11 to 0.43) against 0.22 ± 0.19; 0.78 (0.54 to 0.98) against 0.87 ± 0.28 (0.51 ± 0.24 with the red edge); 1.25 (0.92 to 1.63) against 1.33 ± 0.56 |
 
-- The Cepheid's colour change is 4% smaller than the photometry gives. The cause is not known.
+- The Cepheid's change in BP is 1.3% smaller than the photometry gives, which makes its colour change
+  4% too small. The cause is not known.
 - In the symbiotic star, Hα over continuum runs from 1.6 to 4.9 here and from 2.0 to 5.0 with the
   DPAC recipe. The lines differ most when they are weak.
 - VariXP does not call the dip star's colour change *supported* (p = 0.1). Each state of the dip was
@@ -113,14 +114,16 @@ survive leaving out any one CCD strip. Unsupported results are labelled on every
 |---|---|
 | Archive, bulk and local files | identical for the test star |
 | False detections: 60 stars*, 3 random periods each | 0 of 180 (threshold 1%) |
-| 1% colour slope added to the same 60 stars | found in 83% of bright, 75% of middling and 33% of faint stars (brightness thirds) |
-| 3% colour slope added to the same stars | found in 87%, 100% and 100%; median amplitude 94 to 99% of the truth |
-| 68% intervals on those slopes | contain the truth in 72% (1% slope) and 63% (3% slope) of trials |
+| 1% colour slope added to the same 60 stars, 600 trials | found in 83% of trials in bright, 82% in middling and 30% in faint stars (brightness thirds) |
+| 3% colour slope added to the same stars, 600 trials | found in 88%, 100% and 99% |
+| Size of those slopes | median 99 to 100% of the truth |
+| Intervals on those slopes, 480 fresh trials | the 68% interval held the truth in 66%, the 95% interval in 93% |
 | Colour scatter of quiet stars, 400–500 against 750–900 nm | 6.5 mmag at G ≈ 11.5, 14.8 mmag at G ≈ 14.5 |
 | Calibrated spectra against ESA's DR3 mean spectra, 42 stars | level within 0.5% (scatter), average shape within about 1% from 440 to 950 nm |
 
 \* Picked at random and never used to develop the detection test. Some may be among the 179 stars that
-measured the instrument's noise.
+measured the instrument's noise. Other trials with the same stars set how much intervals are widened
+(10%) when VariXP chooses its own settings.
 
 ## Known limits
 
@@ -129,12 +132,10 @@ measured the instrument's noise.
 - **Red stars**: single spectra differ from DR3 by 5 to 15% below 620 nm. The cause is not known.
 - **Total depth** of a change that is equal at all wavelengths relies on the brightness scale. It is
   tied to G photometry when that is available, and the result says so when it is not.
-- **Strong changes in bright stars**: 68% intervals are too narrow. They held the truth in 43% of
-  23 trials with a 3% slope.
 - **Slow trends** (`Smooth`): shuffled visits cannot imitate slow calibration drift. Be careful. The
   curve can also overshoot next to a short, deep dip. VariXP warns when it misses whole visits.
-- **States seen in one visit**: 68% intervals are somewhat too wide. They held the truth in 76 to 92%
-  of 147 trials.
+- **States seen in one visit**: 68% intervals are too wide. They held the truth in 78 to 96% of 245
+  trials.
 - An eclipse depth is the light lost, not the spectrum of one star.
 - ESA lists known issues with DR4 epoch data. Check them before publishing.
 

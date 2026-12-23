@@ -75,7 +75,11 @@ def test_source_ids_and_command_line_errors(capsys):
 
 
 def multiplied(spectra, steady, change):
-    """Spectra as they would be if the star's light were multiplied by ``change(nm, time)``."""
+    """Spectra as they would be if the star's light were multiplied by ``change(nm, time)``.
+
+    The calculated difference is added. Multiplying by a ratio of models would leave the change out
+    wherever the spectrum is faint, and make the fit look biased.
+    """
     out = []
     for s in spectra:
         h = s.basis @ steady.coefficients[s.band]
@@ -83,9 +87,10 @@ def multiplied(spectra, steady, change):
             s.predict(steady.coefficients[s.band]),
             s.response @ (h * change(s.u_wavelength, s.time)),
         )
-        safe = np.abs(plain) > 0.02 * np.abs(plain).max()
-        factor = np.where(safe, new / np.where(safe, plain, 1), 1.0)
-        out.append(replace(s, flux=s.flux * factor))
+        ok = s.good & np.isfinite(s.flux)
+        scale = (s.flux[ok] @ plain[ok]) / (plain[ok] @ plain[ok])
+        level = (new @ plain) / (plain @ plain)  # brightness changes act on the noise too
+        out.append(replace(s, flux=s.flux * level + scale * (new - level * plain)))
     return out
 
 
@@ -106,7 +111,7 @@ def test_local_spectra_follow_a_band_that_a_smooth_change_cannot(quiet):
         parts = np.split(vx.products.spectra.calibrated_bases(w), [51])
         total = 0.0
         for name, bases in zip(("bp", "rp"), parts, strict=True):
-            nm, design, inverse = vx.products.spectra._projector(name)
+            nm, design, inverse = vx.dispersion._projector(name)
             c = inverse @ (design @ quiet.steady.coefficients[name] * band(nm, time))
             total = total + quiet.steady.to_official.get(name, np.eye(len(c))) @ c @ bases
         return total
@@ -189,3 +194,36 @@ def test_brightness_of_an_outburst_survives_badly_fitting_colours(quiet):
     assert 2.4 < level[1] / level[0] < 3.6
     labels = [s.label for s in vx.products.depth_spectra(fit)]
     assert labels and all(re.fullmatch(r"Minimum on \d{1,2} \w{3} 20\d\d", x) for x in labels)
+
+
+def test_chosen_prior_width_does_not_shrink_the_colour_slope(quiet, monkeypatch):
+    """Opposite changes added to one star cancel its own noise and leave only the bias."""
+    monkeypatch.setattr(vx.model.ratio, "TAU_CHOICES", (0.01,))
+    steady = vx.steady.fit_steady(quiet.spectra)
+    basis = vx.Periodic(1.7, harmonics=1)
+
+    def slope(size):
+        def change(nm, time):
+            wave = np.cos(2 * np.pi * time / 1.7)
+            return 1 + size * wave * vx.core.wavelength_basis(nm, 2)[:, 1]
+
+        spectra = multiplied(quiet.spectra, steady, change)
+        fit = vx.model.fit_ratio(spectra, vx.steady.fit_steady(spectra), basis)
+        assert fit.verdict.supported and fit.tau == 0.01
+        blue, red = fit.ratio([420.0, 900.0], [0.0])[0]
+        return blue - red
+
+    blue, red = vx.core.wavelength_basis([420.0, 900.0], 2)[:, 1]
+    assert (slope(0.03) - slope(-0.03)) / (0.06 * (blue - red)) == pytest.approx(1, abs=0.01)
+
+
+def test_brightness_is_an_average_over_the_g_band(quiet):
+    """BP plus RP counts once stood in for G, which made changes 5% too large in red stars."""
+    steady, grid = quiet.steady, vx.products.passbands.GRID
+    k = 2
+    fit = vx.core.RatioFit.__new__(vx.core.RatioFit)
+    fit.steady, fit.coefficients = steady, np.zeros((1, k))
+    terms = vx.products.spectra.term_fluxes(fit, grid)
+    weight = vx.products.passbands.resolve_passband("Gaia G").weight
+    expected = terms @ weight / (terms[0] @ weight)
+    np.testing.assert_allclose(vx.model.reduction.g_band_average(steady, k), expected, atol=0.005)

@@ -243,3 +243,18 @@ def test_grey_model_on_request():
     fit = fit_ratio(spectra, steady, basis, n_wavelength=1, n_null=1)
     assert fit.coefficients.shape == (4, 1)
     assert fit.coefficients[2, 0] == pytest.approx(-0.10, abs=0.01)
+
+
+def test_intervals_are_wider_only_when_settings_are_chosen(monkeypatch):
+    spectra, steady, *_ = star()
+    fixed, chosen = {"n_wavelength": 2, "tau": 0.1}, {"n_wavelength": 2}
+    basis = Periodic(PERIOD, EPOCH, harmonics=2)
+
+    def spread(**settings):
+        fit = fit_ratio(spectra, steady, basis, n_null=1, **settings)
+        return fit.draws.std(axis=0)
+
+    before = spread(**fixed), spread(**chosen)
+    monkeypatch.setattr("varixp.model.ratio.CHOICE_SPREAD", 2.2)
+    np.testing.assert_allclose(spread(**fixed), before[0])
+    np.testing.assert_allclose(spread(**chosen), 2 * before[1])

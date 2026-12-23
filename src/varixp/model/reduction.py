@@ -14,11 +14,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import pairwise
 
+import gaiaxpy as gx
 import numpy as np
+from gaiaxpy.core.config import load_xpsampling_from_file
 
 from ..core import BANDS, BandSpectrum, SteadySpectrum, wavelength_basis
+from ..dispersion import times_smooth
 
 MIN_GOOD_SAMPLES = 30
 HUBER = 3.0
@@ -27,7 +31,6 @@ MAX_SPIKES = 0.2  # a transit with a larger fraction of them is unusable
 WEIGHT_TERMS = 8  # wavelength terms of the free fit that sets sample weights
 MISFIT_FACTOR = 5.0  # a transit this many times worse than the median is unusable
 MIN_BRIGHTNESS = 0.05  # of the steady spectrum; fainter transits say nothing about colour
-G_BAND_SPLIT = 650.0  # nm; G-band light is taken as BP below this and RP above
 
 
 @dataclass(eq=False)
@@ -67,16 +70,37 @@ def unit_ratio(k: int) -> np.ndarray:
 
 
 def _band_block(s: BandSpectrum, steady: SteadySpectrum, terms: list[int]):
-    """Unweighted design for every basis, data, inverse error and G-band membership."""
+    """Unweighted design for every basis, data and inverse error."""
     h0 = s.basis @ steady.coefficients[s.band]
     basis = np.hstack([wavelength_basis(s.u_wavelength, k) for k in terms])
     design = s.response @ (h0[:, None] * basis)
     model = s.response @ h0
     variance = s.error**2 + (steady.floor[s.band] * model) ** 2
     ok = s.good & np.isfinite(s.flux) & np.isfinite(variance) & (variance > 0)
-    in_g = s.wavelength < G_BAND_SPLIT if s.band == "bp" else s.wavelength >= G_BAND_SPLIT
-    g_sum = design[in_g].sum(axis=0), model[in_g].sum()
-    return design[ok], s.flux[ok], 1 / np.sqrt(variance[ok]), g_sum
+    return design[ok], s.flux[ok], 1 / np.sqrt(variance[ok])
+
+
+@lru_cache(maxsize=1)
+def _g_integrals() -> dict[str, np.ndarray]:
+    """Gaia G flux of every basis function, from GaiaXPy."""
+    system = gx.PhotometricSystem.DR4_Gaia_Vega
+    sampled = load_xpsampling_from_file(system.value.get_system_file())
+    column = list(system.get_bands()).index("G")
+    return {band: sampled[band][:, column] for band in BANDS}
+
+
+def g_band_average(steady: SteadySpectrum, k: int) -> np.ndarray:
+    """G flux of the steady spectrum times each smooth function, relative to its own G flux.
+
+    BP and RP counts cannot stand in for G: RP detectors are more sensitive to red light than the
+    G detectors. In a very red star that made every change of brightness 5% too large.
+    """
+    flux = 0.0
+    for band, g in _g_integrals().items():
+        c = times_smooth(band, steady.coefficients[band], k)
+        to_official = steady.to_official.get(band)
+        flux = flux + g @ (c if to_official is None else to_official @ c)
+    return flux / (flux @ unit_ratio(k))
 
 
 def _robust_weights(G: np.ndarray, y: np.ndarray, band: np.ndarray):
@@ -112,7 +136,7 @@ def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) 
     pairs: dict[int, dict[str, BandSpectrum]] = defaultdict(dict)
     for s in spectra:
         pairs[s.transit_id][s.band] = s
-    rows, sums, remaining, dropped = [], [], [], {}
+    rows, remaining, dropped = [], [], {}
     for tid, pair in sorted(pairs.items(), key=lambda kv: next(iter(kv[1].values())).time):
         time = next(iter(pair.values())).time
         if len(pair) < 2:
@@ -149,12 +173,9 @@ def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) 
         b = [part.T @ y for part in parts]
         rows.append((tid, time, (c.fov, c.row), np.sum(w > 0), misfit, y @ y, P, b))
         remaining.append(left)
-        total = sum(x[3][1] for x in blocks)
-        sums.append(sum(x[3][0] for x in blocks) / total)
     if not rows:
         raise ValueError("no transit has usable samples in both BP and RP")
     tid, time, strip, n, misfit, yy, P, b = zip(*rows, strict=True)
-    g_band = np.median(sums, axis=0)
     unit = np.median(remaining)
     reduced = Reduced(
         transit_id=np.array(tid, np.int64),
@@ -165,7 +186,7 @@ def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) 
         yy=np.array(yy) / unit,
         P={k: np.array([p[i] for p in P]) / unit for i, k in enumerate(terms)},
         b={k: np.array([v[i] for v in b]) / unit for i, k in enumerate(terms)},
-        g_band={k: g_band[edges[i] : edges[i + 1]] for i, k in enumerate(terms)},
+        g_band={k: g_band_average(steady, k) for k in terms},
         dropped=dropped,
     )
     typical = np.median(reduced.misfit)

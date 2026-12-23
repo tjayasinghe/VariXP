@@ -14,9 +14,8 @@ from ..core import (
     RatioFit,
     Spectrum,
     SteadySpectrum,
-    wavelength_basis,
 )
-from ..dispersion import RELEASE, design_matrix, known_release, to_wavelength
+from ..dispersion import RELEASE, known_release, times_smooth
 
 XP_COVERAGE = (336.0, 1020.0)  # nm, limits of the released wavelength calibration
 FLUX_UNIT = "W m-2 nm-1"
@@ -93,14 +92,6 @@ def steady_flux(steady: SteadySpectrum, wavelength=None) -> Spectrum:
     return Spectrum(w, flux, flux - error, flux + error, FLUX_UNIT, "Steady spectrum")
 
 
-@lru_cache(maxsize=2)
-def _projector(band: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Wavelengths of a fine sampling, the basis functions there, and their pseudo-inverse."""
-    u = np.arange(0, 60.01, 0.25)
-    design = design_matrix(band, u)
-    return to_wavelength(band, u), design, np.linalg.pinv(design, rcond=1e-6)
-
-
 def term_fluxes(fit: RatioFit, wavelength) -> np.ndarray:
     """Calibrated flux of the steady spectrum times each smooth function: ``(k, n_wavelength)``.
 
@@ -111,9 +102,7 @@ def term_fluxes(fit: RatioFit, wavelength) -> np.ndarray:
     bases = np.split(calibrated_bases(wavelength), [_N_COEFFICIENTS["bp"]])
     out = 0.0
     for band, f in zip(BANDS, bases, strict=True):
-        w, design, inverse = _projector(band)
-        recorded = design @ fit.steady.coefficients[band]
-        c = inverse @ (recorded[:, None] * wavelength_basis(w, fit.n_wavelength))
+        c = times_smooth(band, fit.steady.coefficients[band], fit.n_wavelength)
         to_official = fit.steady.to_official.get(band)
         out = out + (c if to_official is None else to_official @ c).T @ f
     return out

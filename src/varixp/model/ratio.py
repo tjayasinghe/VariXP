@@ -21,7 +21,15 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..core import BandSpectrum, RatioFit, SteadySpectrum, TimeBasis, visit_labels, wavelength_basis
+from ..core import (
+    WAVELENGTH_RANGE,
+    BandSpectrum,
+    RatioFit,
+    SteadySpectrum,
+    TimeBasis,
+    visit_labels,
+    wavelength_basis,
+)
 from .nulls import judge
 from .reduction import Reduced, reduce_transits, unit_ratio
 from .select import (
@@ -38,7 +46,8 @@ from .select import (
 )
 from .sharp import SHARP_SIGMA, sharpest_misfit
 
-UPPER_LIMIT_TAU = 0.1  # prior width when no colour change is supported
+CHOICE_SPREAD = 1.1  # choosing settings from the same data adds error (measured: 1.11 +- 0.04)
+SLOPE_TAU = 0.3  # prior width of the colour slope, wide enough not to shrink it
 REJECT_SIGMA = 5.0
 REJECT_CHANGE = 0.03  # smallest colour error worth rejecting
 MAX_REJECTED = 0.1  # above this fraction the model is at fault, not the transits
@@ -70,7 +79,9 @@ def fit_ratio(
         Transits and their steady spectrum. Only transits seen by both photometers are used.
     n_wavelength, tau
         Number of smooth wavelength terms, and prior width of the colour coefficients. ``"auto"``
-        chooses them by predicting visits left out of the fit.
+        chooses them by predicting visits left out of the fit. The chosen width then limits only
+        the departure from a straight slope, because the width that predicts best also shrinks
+        the slope. A width that you give applies to every colour coefficient.
     anchor
         ``{transit_id: (relative G flux, error)}``. Sets the brightness of those transits from G
         photometry instead of XP. Any constant factor is allowed.
@@ -103,8 +114,9 @@ def fit_ratio(
     basis = bases[max(index, choice.design) if verdict.supported else index]
     k = choice.n_wavelength if verdict.supported else 2
     k = k if n_wavelength == "auto" else int(n_wavelength)
+    slope_tau = SLOPE_TAU if tau == "auto" else float(tau)
     if tau == "auto":
-        tau = choice.tau if verdict.supported else UPPER_LIMIT_TAU
+        tau = choice.tau if verdict.supported else SLOPE_TAU
     if anchor is None:
         verdict.warnings.append("Total depth relies on XP brightness: no G-band anchor was given.")
 
@@ -112,7 +124,7 @@ def fit_ratio(
     for _ in range(3):
         reduced = reduce_transits(spectra, steady, (k,))
         data = _Measured.build(reduced, k, anchor)
-        solution, rejected = _solve_and_reject(data, basis, float(tau))
+        solution, rejected = _solve_and_reject(data, basis, float(tau), slope_tau)
         constant = solution.theta[0]
         steady = _shift_steady(steady, spectra, constant)
         scale_factor *= 1 + constant @ reduced.g_band[k]
@@ -130,6 +142,9 @@ def fit_ratio(
         },
     )
     draws = solution.draws(n_draws, np.random.default_rng(seed))
+    if len(terms) > 1 or len(taus) > 1 or len(bases) > 1:
+        best = solution.theta.ravel()
+        draws = best + CHOICE_SPREAD * (draws - best)
     p = 1 + basis.n_terms
     table = _transit_table(reduced, data, solution, rejected)
     fit = RatioFit(
@@ -296,12 +311,21 @@ def _right(X, w, C, d) -> np.ndarray:
     return ((X * w[:, None]).T @ np.einsum("nkl,nl->nk", C, d)).ravel()
 
 
-def _prior_precision(k: int, scale: np.ndarray, tau: float) -> np.ndarray:
-    """Colour has width ``tau``. Grey change is wide, so that ``tau`` cannot shrink depths."""
+def _prior_precision(k: int, scale: np.ndarray, tau: float, slope_tau: float) -> np.ndarray:
+    """A colour slope has width ``slope_tau`` and all other colour has width ``tau``.
+
+    Grey change is wide, so that neither can shrink depths.
+    """
     g, B = unit_ratio(k), colour_directions(k)
     grey, colour = np.outer(g, g) / (g @ g) ** 2, B @ B.T
     constant = (grey + colour) / CONSTANT_TAU**2
-    change = grey / BRIGHTNESS_TAU**2 + colour / tau**2
+    change = grey / BRIGHTNESS_TAU**2
+    if k > 1:
+        nm = np.geomspace(*WAVELENGTH_RANGE, 50)
+        slope = np.linalg.lstsq(wavelength_basis(nm, k), wavelength_basis(nm, 2)[:, 1])[0]
+        slope = B @ (B.T @ slope)
+        along = np.outer(slope, slope) / (slope @ slope)
+        change = change + along / slope_tau**2 + (colour - along) / tau**2
     blocks = [constant, *(change / s**2 for s in scale)]
     out = np.zeros((len(blocks) * k,) * 2)
     for i, block in enumerate(blocks):
@@ -309,7 +333,9 @@ def _prior_precision(k: int, scale: np.ndarray, tau: float) -> np.ndarray:
     return out
 
 
-def _solve(data: _Measured, basis: TimeBasis, tau: float, use: np.ndarray) -> _Solution:
+def _solve(
+    data: _Measured, basis: TimeBasis, tau: float, slope_tau: float, use: np.ndarray
+) -> _Solution:
     """Solve for the ratio, with brightness and colour of each transit as separate measurements.
 
     Brightness is the measured one, with a scatter ``grey``. Colour is compared at the brightness
@@ -319,7 +345,7 @@ def _solve(data: _Measured, basis: TimeBasis, tau: float, use: np.ndarray) -> _S
     """
     g, B, k = unit_ratio(data.k), colour_directions(data.k), data.k
     X = np.column_stack([np.ones(len(data.time)), basis.design(data.time)])
-    prior = _prior_precision(k, basis.prior_scale(), tau)
+    prior = _prior_precision(k, basis.prior_scale(), tau, slope_tau)
     measured = np.where(np.abs(data.brightness) > 0.01, data.brightness, 0.01)
     shape = data.a / measured[:, None]
     shape_noise = data.noise / measured[:, None, None] ** 2
@@ -356,10 +382,10 @@ def _solve(data: _Measured, basis: TimeBasis, tau: float, use: np.ndarray) -> _S
     )
 
 
-def _solve_and_reject(data: _Measured, basis: TimeBasis, tau: float):
+def _solve_and_reject(data: _Measured, basis: TimeBasis, tau: float, slope_tau: float):
     """Fit, set aside transits whose colour disagrees, and fit again. Returns the reasons too."""
     n = len(data.time)
-    solution = _solve(data, basis, tau, np.ones(n, bool))
+    solution = _solve(data, basis, tau, slope_tau, np.ones(n, bool))
     if data.k == 1:
         return solution, {}
     reasons = _disagreeing(solution, basis, data.k)
@@ -368,7 +394,7 @@ def _solve_and_reject(data: _Measured, basis: TimeBasis, tau: float):
     if reasons:
         use = np.ones(n, bool)
         use[list(reasons)] = False
-        solution = _solve(data, basis, tau, use)
+        solution = _solve(data, basis, tau, slope_tau, use)
     return solution, reasons
 
 

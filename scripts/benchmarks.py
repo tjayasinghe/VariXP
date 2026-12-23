@@ -4,7 +4,7 @@
 
 Needs the calibration file and, on the first run, the Gaia Archive.
 
-* Cepheid 2020938380858128896: colour through the cycle against Gaia's own BP and RP photometry.
+* Cepheid 2020938380858128896: brightness and colour through the cycle against Gaia's photometry.
 * Symbiotic star 4285195248971297920 (Gaia18cji): spectra through the outburst against the recipe
   in Appendix E of arXiv:2612.18888, applied to GaiaXPy's own matrices.
 * Dip of the M dwarf 420785642573832576: dust slope alpha against arXiv:2612.21476, where the
@@ -19,6 +19,8 @@ from scipy.optimize import curve_fit
 import varixp as vx
 from varixp.products.passbands import GRID, resolve_passband
 from varixp.products.spectra import calibrated_bases, term_fluxes
+
+BANDS = ["g", "bp", "rp"]
 
 
 def robust_line(x, y):
@@ -41,12 +43,18 @@ def cepheid():
     mags = table.pivot_table(index="transit_id", columns="band", values="mag").join(time).dropna()
     flux = vx.products.steady_flux(fit.steady, GRID).value
     change = fit.timebasis.design(mags.time.values) @ fit.coefficients @ term_fluxes(fit, GRID)
-    bp, rp = ((flux + change) @ resolve_passband(f"Gaia {b}").weight for b in ("BP", "RP"))
-    slope, error, scatter = robust_line(-2.5 * np.log10(bp / rp), (mags.bp - mags.rp).values)
+    bands = {b: (flux + change) @ resolve_passband(f"Gaia {b.upper()}").weight for b in mags[BANDS]}
+    model = {b: -2.5 * np.log10(f) for b, f in bands.items()}
     print(fit.verdict)
-    print(
-        f"  measured BP-RP change / VariXP: {slope:.3f} +- {error:.3f}, scatter {scatter:.4f} mag"
-    )
+    for name, x, y in (
+        *((b.upper(), model[b], mags[b]) for b in BANDS),
+        ("BP-RP", model["bp"] - model["rp"], mags.bp - mags.rp),
+    ):
+        slope, error, scatter = robust_line(x, y.values)
+        print(
+            f"  measured {name} change / VariXP: {slope:.3f} +- {error:.3f}, "
+            f"scatter {scatter:.4f} mag"
+        )
 
 
 def dpac_recipe(spectra, k: int, days: float = 30.0):

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import lru_cache
 from unittest.mock import patch
 
 import gaiaxpy as gx
 import numpy as np
 import pandas as pd
 from gaiaxpy.xp_epoch_spectra import evaluate_design
+
+from .core import wavelength_basis
 
 RELEASE = "dr4"
 
@@ -46,3 +49,21 @@ def design_matrix(band: str, u) -> np.ndarray:
         }
     )
     return np.asarray(evaluate_design(frame, disable_info=True)[f"{band}_design"].iloc[0])
+
+
+@lru_cache(maxsize=2)
+def _projector(band: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Wavelengths of a fine sampling, the basis functions there, and their pseudo-inverse."""
+    u = np.arange(0, 60.01, 0.25)
+    design = design_matrix(band, u)
+    return to_wavelength(band, u), design, np.linalg.pinv(design, rcond=1e-6)
+
+
+def times_smooth(band: str, coefficients: np.ndarray, k: int) -> np.ndarray:
+    """Coefficients of a spectrum times each of ``k`` smooth functions: ``(n_c, k)``.
+
+    The product is taken on the spectrum as recorded, already blurred by the optics.
+    """
+    wavelength, design, inverse = _projector(band)
+    recorded = design @ coefficients
+    return inverse @ (recorded[:, None] * wavelength_basis(wavelength, k))
