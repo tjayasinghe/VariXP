@@ -158,6 +158,8 @@ is known far better than the temperature itself.
 | Calibrated spectra against ESA's DR4 mean spectra, 97 stars with BP − RP from 0 to 3.3 | shape within 0.9% (median star, 450 to 950 nm without 625 to 690 nm), brightness within 0.1%; 54 of 97 stars within 1%, 15 differ by more than 2%, mostly faint or red |
 | Parameters against ESA's own, 79 stars above 4,000 K | median difference and scatter: temperature +0.8% ± 1.8%, A0 +0.01 ± 0.08 mag, radius −1.8% ± 2.5%, luminosity +2% ± 6%; 74 of 79 temperatures within 5% |
 | The same, 22 stars below 4,000 K | temperature +3% ± 3%, A0 +0.24 ± 0.21 mag, radius −7% ± 5%; the models miss these spectra by about 11% |
+| Radii of 65 Cepheids, 61 without a warning, against [13 published period–radius relations](https://arxiv.org/abs/2602.11994) | a 10-day Cepheid has 70.5 ± 1.0 solar radii here, 61 to 74 in print; log R = 1.848 + 0.718 (log P − 1), slopes of 0.65 to 0.77 in print; scatter 9% |
+| Temperatures of 54 of those Cepheids against Gaia's RVS spectra | +5.0% ± 5.5%; ESA's own XP temperatures give −13.5% ± 7.6% |
 | Pulsations added to 55 real stars: temperature changes of 190 to 690 K, radius changes of 2 to 12% | 51 unflagged stars: median size 101% of the truth in temperature and 103% in radius, typical error 9 K and 0.35%; the 68% intervals held the true curves 83% and 76% of the time |
 
 ESA's parameters come from the same Gaia spectra, so the comparison tests the method, not the truth. The
@@ -167,6 +169,11 @@ on 24 of the 55 stars set part of the error bars.
 \* Picked at random and never used to develop the detection test. Some may be among the 179 stars that
 measured the instrument's noise. Other trials with the same stars set how much intervals are widened
 (10%) when VariXP chooses its own settings.
+
+`python scripts/cepheid_radii.py` repeats the Cepheid test. The published radii do not come from Gaia
+spectra, so this check is independent. The largest misses are Cepheids that pulse weakly:
+
+![Radii of 65 Cepheids](docs/gallery/cepheid_radii.png)
 
 ## Known limits
 
@@ -195,10 +202,12 @@ measured the instrument's noise. Other trials with the same stars set how much i
   harmonics predict new visits equally well. The size of its radius change runs from 2.0 to 3.5%.
 - **The largest changes in radius** are less certain than their error bars say: 61% of those intervals
   held the truth, not 68%.
-- **The Cepheid's radius** comes out at 88 ± 3 solar radii (ESA: 97). The published
-  [period–radius relation](https://arxiv.org/abs/2602.11994) gives about 55 at 7.38 days. The distance or
-  the star's class may be wrong. This is not explained.
-- ESA lists known issues with DR4 epoch data. Check them before publishing.
+- **The Cepheid 2020938380858128896** comes out 1.5 times too large (88 ± 3 solar radii). Cepheids that
+  pulse as weakly as this one are often far too bright for their parallax: 16 of 38, against 25 of 436
+  others. Light from another star, or a wrong class, would explain both. Neither is proven.
+- **Errors on radii** can be too small. The 61 Cepheids scatter by 9%, but their error bars are about 4%.
+- **Very bright stars**: ESA's mean spectra of two Cepheids at G = 6 to 7 are badly distorted. VariXP
+  warns about both.
 
 ## Credits
 
