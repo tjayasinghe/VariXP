@@ -26,7 +26,7 @@ ERROR_LENGTHS = (8.0, 100.0)  # nm, over which model errors are alike: lines, an
 # Mismatch between GaiaXPy's simulator and real spectra, as a fraction of the largest coefficient,
 # and the order over which it fades. Measured on 27 bright stars with well-known models.
 INSTRUMENT_FLOOR = {"bp": (0.0015, 40), "rp": (0.0011, 35)}
-OVERLAP, OVERLAP_ERROR = (625.0, 690.0), 0.03  # nm, and the error of VariXP's spectra there
+OVERLAP, OVERLAP_ERROR = (625.0, 690.0), 0.3  # nm, and the error of VariXP's spectra there
 MIN_PARALLAX_SNR = 5.0
 RIVAL_LIMIT = 8.0  # in log probability, how much worse a second solution may be
 DUST_NEARBY, DUST_PER_KPC = 0.03, 1.5  # mag, typical A0 without other knowledge
@@ -197,7 +197,10 @@ class StarModel:
 
     def set_errors(self, p: np.ndarray) -> None:
         """Choose the model error that makes the residuals of ``p`` most likely, and keep it."""
-        flux = self.flux(p)[0]
+        self.adopt(self.flux(p)[0])
+
+    def adopt(self, flux: np.ndarray) -> None:
+        """The same for any predicted flux."""
         r = self.y - self.operator @ flux
         base, unit = self.covariance(flux, 0.0), self.covariance(flux, 1.0)
         scale = np.sqrt(np.diag(unit))

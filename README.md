@@ -34,6 +34,7 @@ uv run varixp report 203551385701760
 uv run varixp period 203551385701760
 uv run varixp report 4285195248971297920 --smooth  # no period: an outburst or a slow change
 uv run varixp parameters 6275814115655025024 --cycle  # temperature, dust, radius, luminosity
+uv run varixp binary 2205311401215067904  # both stars of an eclipsing binary (WX Cep)
 ```
 
 ```python
@@ -70,6 +71,18 @@ vx.plot.plot_cycle(cycle)
 ```
 
 The first call downloads the model atmospheres (43 MB) from STScI.
+
+For an eclipsing binary, VariXP can fit both stars at once:
+
+```python
+result = star.fit()  # the eclipses in the DR4 catalogue
+pair = result.binary_parameters(extinction=(0.31, 0.05))  # the dust is optional, but it helps
+print(pair)  # both stars, the dust they share, and the orbit
+pair["teff2"], pair.summary["radius1"]
+vx.plot.plot_binary(pair)
+
+star.fit(star.timebasis().doubled())  # when Gaia lists half the true period
+```
 
 Spectra come from the Gaia Archive. If it does not answer within 45 seconds, VariXP reads ESA's bulk
 files, which hold stars brighter than G = 16.
@@ -127,6 +140,17 @@ Through a cycle, dust, metallicity and mass stay fixed. Only the *change* from t
 fitted, so constant errors in the calibration and the models cancel. That is why a change of temperature
 is known far better than the temperature itself.
 
+### Both stars of an eclipsing binary
+
+The colour of the light lost in the two eclipses shows how the temperatures differ, and the mean spectrum
+fixes their level and the dust. The depth and shape of the eclipses in G give the radii relative to the
+orbit, and the parallax gives them in solar radii. VariXP fits all of this at once: two model
+atmospheres at one distance, behind the same dust, on an eccentric orbit, with limb darkening from
+Claret & Bloemen (2011). It needs no velocities. The masses, which set the size of the orbit, come from a
+relation with temperature and radius, with 15% allowed for its scatter, so they are assumed, not measured.
+
+![Both stars of WX Cephei](docs/gallery/two_stars.png)
+
 ## Published results, repeated
 
 `python scripts/benchmarks.py` downloads three stars and compares VariXP with published work.
@@ -161,9 +185,13 @@ is known far better than the temperature itself.
 | Radii of 65 Cepheids, 61 without a warning, against [13 published period–radius relations](https://arxiv.org/abs/2602.11994) | a 10-day Cepheid has 70.5 ± 1.0 solar radii here, 61 to 74 in print; log R = 1.848 + 0.718 (log P − 1), slopes of 0.65 to 0.77 in print; scatter 9% |
 | Temperatures of 54 of those Cepheids against Gaia's RVS spectra | +5.0% ± 5.5%; ESA's own XP temperatures give −13.5% ± 7.6% |
 | Pulsations added to 55 real stars: temperature changes of 190 to 690 K, radius changes of 2 to 12% | 51 unflagged stars: median size 101% of the truth in temperature and 103% in radius, typical error 9 K and 0.35%; the 68% intervals held the true curves 83% and 76% of the time |
+| Companions added to 46 quiet stars, 92 binaries | temperatures +0.8% ± 1.7%, their ratio +0.1% ± 0.8%, radius −2% ± 4% for star 1 and +3% ± 10% for star 2; the 68% intervals held the truth 61 to 68% of the time |
+| Both stars of 50 published eclipsing binaries, 39 without a warning of a third star or a misfit | those 39: temperatures +2.5% ± 3.4%, their ratio −0.2% ± 1.9%, radii −0.6% ± 3.7%; 94% of temperatures and radii are within 10% |
+| The same with published dust, 36 of the 39 stars | temperatures +0.5% ± 3.6% instead of +2.3% ± 3.2%, radii 0.0% ± 4.6% instead of −0.7% ± 3.3% |
 
 ESA's parameters come from the same Gaia spectra, so the comparison tests the method, not the truth. The
-pulsations were made with the same model atmospheres as the fit, so they do not test the models. Trials
+pulsations and the companions were made with the same model atmospheres as the fit, so they do not test the
+models. Trials
 on 24 of the 55 stars set part of the error bars.
 
 \* Picked at random and never used to develop the detection test. Some may be among the 179 stars that
@@ -174,6 +202,11 @@ measured the instrument's noise. Other trials with the same stars set how much i
 spectra, so this check is independent. The largest misses are Cepheids that pulse weakly:
 
 ![Radii of 65 Cepheids](docs/gallery/cepheid_radii.png)
+
+`python scripts/binaries.py` repeats the test on published binaries, whose radii come from velocities and
+light curves from the ground:
+
+![Temperatures and radii of 50 eclipsing binaries](docs/gallery/binaries.png)
 
 ## Known limits
 
@@ -195,9 +228,27 @@ spectra, so this check is independent. The largest misses are Cepheids that puls
 - An eclipse depth is the light lost, not the spectrum of one star.
 - **Temperature and dust** look alike in one spectrum. A few stars allow two very different answers, and
   VariXP then warns. No dust map is built in, so pass `extinction=(value, error)` when you have one.
+- **Without ESA's mean spectrum** (offline, or when the Archive fails), VariXP uses its own steady
+  spectrum. In 8 of 10 test stars, all brighter than G = 11, the models then missed it badly and the
+  temperature moved by up to 6%, and by half in one hot star. VariXP warns about the misfit.
 - **Cool stars**: below about 4,000 K the model atmospheres misfit, and the parameters are rough.
-- **Eclipsing stars** are fitted as one star. Their temperature and radius through the cycle are not
-  physical, and VariXP says so.
+- **Eclipsing stars** through their cycle are fitted as one star. Those temperatures and radii are not
+  physical, and VariXP says so. Use `binary_parameters` for the two stars.
+- **Two-star fits run hot without a dust value.** VariXP finds about 0.08 mag more dust than published
+  for the test binaries, and both stars come out 2 to 3% too hot. Published dust removes most of that
+  offset, but not the scatter. The error bars are too small for it: they held the published temperatures
+  in 46% of cases and the radii in 64%, not 68%.
+- **Close binaries**: the stars are treated as spheres that do not heat each other. VariXP warns when
+  either radius exceeds a quarter of the separation, which includes the 0.24-day showcase star.
+- **Light from a third star** is not fitted. It makes eclipses shallower and the radii wrong. VariXP warns
+  about disturbed astrometry, which the three test binaries with more than 5% of such light all had. It
+  also warns when both eclipses are much deeper in blue than in red, which two stars alone cannot do.
+  That needs a cool and bright third star. V453 Cep and the showcase star look like this. Neither is
+  proven.
+- **Partial eclipses** of similar stars allow a range of radius ratios. Then the sum of the radii is good
+  and the single radii are not. The printed range says so.
+- **Half the true period**: Gaia lists it for 7 of 57 known binaries, whose two eclipses look alike. VariXP
+  warns when only one deep eclipse is seen.
 - **Bumps in a radius curve** depend on the number of harmonics. In the RR Lyrae star, one to six
   harmonics predict new visits equally well. The size of its radius change runs from 2.0 to 3.5%.
 - **The largest changes in radius** are less certain than their error bars say: 61% of those intervals
@@ -214,4 +265,4 @@ spectra, so this check is independent. The largest misses are Cepheids that puls
 This work uses data from the European Space Agency mission Gaia, processed by the Gaia Data
 Processing and Analysis Consortium (DPAC), and the GaiaXPy package. Please cite both, and
 [VariXP](CITATION.cff). If you use stellar parameters, also cite Castelli & Kurucz (2004), Fitzpatrick
-(1999), 2MASS and WISE. BSD 3-clause licence.
+(1999), 2MASS and WISE, and for two-star fits Claret & Bloemen (2011) and Eker et al. (2014). BSD 3-clause licence.

@@ -146,6 +146,13 @@ class Eclipses(_Phased):
             secondary_duration=float(width) if width is not None and np.isfinite(width) else None,
         )
 
+    def doubled(self) -> Eclipses:
+        """The same eclipses at twice the period, so that every other one is of the other star.
+
+        Gaia lists half the true period for some binaries whose two eclipses look alike.
+        """
+        return Eclipses(2 * self.period, self.epoch, self.duration / 2)
+
     @property
     def _windows(self) -> list[tuple[float, float]]:
         windows = [(0.0, self.duration)]

@@ -7,6 +7,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -27,10 +28,12 @@ from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
 from .quality import mask_warnings, quality_report
 from .sed import (
+    BinaryParameters,
     CoefficientData,
     CycleParameters,
     InfraredData,
     StarParameters,
+    fit_binary,
     fit_cycle,
     fit_star,
 )
@@ -38,7 +41,21 @@ from .steady import fit_steady
 
 DEFAULT_WINDOWS = [(400.0, 500.0), (750.0, 900.0)]
 MIN_PARALLAX_SNR = 10  # below this, 1/parallax is a poor distance
+MAX_RUWE = 1.4  # usual limit for a good astrometric solution of a single star
 WHOLE_CYCLE = ((0.0, 1.0),)  # reference state of pulsating and rotating stars: the average
+
+
+UNCORRECTED = (
+    "ESA gives no correction for this parallax. The distance may be too large, by about 7% at "
+    "1 kpc and more beyond."
+)
+
+
+class _Measurements(NamedTuple):
+    data: CoefficientData
+    parallax: tuple[float, float] | None
+    infrared: InfraredData | None
+    uncorrected: bool
 
 
 def parse_source_id(value) -> int:
@@ -210,6 +227,23 @@ class Source:
         are ``(value, error)`` and replace the defaults. ``infrared`` is ``{"J": (magnitude,
         error), ...}``, or ``{}`` to use the Gaia spectrum alone.
         """
+        measured = self._measurements(parallax, infrared)
+        options = {} if metallicity is None else {"metallicity": metallicity}
+        star = fit_star(
+            measured.data,
+            measured.parallax,
+            measured.infrared,
+            extinction,
+            rv=rv,
+            grid=grid,
+            **options,
+        )
+        if measured.uncorrected and "distance" in star.summary:
+            star.warnings.append(UNCORRECTED)
+        return star
+
+    def _measurements(self, parallax, infrared) -> _Measurements:
+        """What a model of the star has to explain, from the Archive or as given."""
         table, magnitudes = None, {}
         if self._use_archive:
             with ThreadPoolExecutor(3) as pool:  # the Archive is slow, so ask all at once
@@ -229,24 +263,12 @@ class Source:
             else CoefficientData.from_esa(table)
         )
         bias = self.summary.get("tentative_parallax_bias")
-        uncorrected = parallax is None and (bias is None or not np.isfinite(bias))
-        parallax = parallax or self.parallax
-        options = {} if metallicity is None else {"metallicity": metallicity}
-        star = fit_star(
+        return _Measurements(
             data,
-            parallax,
+            parallax or self.parallax,
             InfraredData.from_magnitudes(magnitudes if infrared is None else infrared),
-            extinction,
-            rv=rv,
-            grid=grid,
-            **options,
+            parallax is None and (bias is None or not np.isfinite(bias)),
         )
-        if uncorrected and "distance" in star.summary:
-            star.warnings.append(
-                "ESA gives no correction for this parallax. The distance may be too large, by "
-                "about 7% at 1 kpc and more beyond."
-            )
-        return star
 
     def timebasis(self) -> TimeBasis:
         """The DR4 catalogue's own description of this star's variability."""
@@ -375,6 +397,46 @@ class Analysis:
         ``star`` holds the steady parameters. By default they come from ``source.parameters()``.
         """
         return fit_cycle(self.fit, star or self.source.parameters(), n)
+
+    def binary_parameters(
+        self,
+        *,
+        extinction: tuple[float, float] | None = None,
+        metallicity: tuple[float, float] | None = None,
+        parallax: tuple[float, float] | None = None,
+        infrared: dict | None = None,
+        rv: float = 3.1,
+        grid=None,
+    ) -> BinaryParameters:
+        """Temperature, radius and luminosity of both stars of an eclipsing binary.
+
+        Needs a fit with :class:`varixp.Eclipses`, the default for stars in Gaia's catalogue of
+        eclipsing binaries. The options are those of :meth:`Source.parameters`. The stars are
+        treated as spheres, so the result is best when they are well apart.
+        """
+        measured = self.source._measurements(parallax, infrared)
+        options = {} if metallicity is None else {"metallicity": metallicity}
+        pair = fit_binary(
+            self.source.spectra,
+            self.fit,
+            measured.data,
+            self.source.anchor(),
+            measured.parallax,
+            measured.infrared,
+            extinction,
+            rv=rv,
+            grid=grid,
+            **options,
+        )
+        if measured.uncorrected and measured.parallax:
+            pair.warnings.append(UNCORRECTED)
+        ruwe = self.source.summary.get("ruwe")
+        if ruwe is not None and ruwe > MAX_RUWE:
+            pair.warnings.append(
+                f"Gaia's astrometry is disturbed (ruwe {ruwe:.1f}), often by another star. Its "
+                "light would make the eclipses shallower and the parallax may be wrong."
+            )
+        return pair
 
     def depth_spectrum(self, centres=None) -> list[Spectrum]:
         """Fraction of light lost against wavelength at each minimum."""

@@ -1,0 +1,160 @@
+"""Test VariXP's two-star fit on 50 eclipsing binaries with published temperatures and radii.
+
+    python scripts/binaries.py [--stars N] [--published-dust] [--figure binaries.png]
+
+The stars, in ``binaries.csv``, are the well-separated double-lined binaries of Eker et al. (2014,
+PASA 31, e024) that Gaia DR4 also lists as eclipsing, at the same period or at half of it (column
+``double``). Values come from Eker et al. (2020, MNRAS 496, 3887) where that catalogue has them.
+Its extinctions, mostly from dust maps, are used with ``--published-dust``. The table also holds
+Gaia's eclipse times, the parallax with ESA's correction (from DR3 for three stars without one in
+DR4), and 2MASS and WISE magnitudes, without those taken during an eclipse. VariXP needs ESA's
+calibration file for this, see the README.
+"""
+
+import argparse
+import os
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")  # many stars run side by side
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+import varixp as vx
+from varixp.plot import style as st
+from varixp.sed import load_grid
+from varixp.sed.response import response
+
+NAMES = ("teff1", "teff2", "radius1", "radius2")
+SWAPPED = ("teff2", "teff1", "radius2", "radius1")
+
+
+def fit(job):
+    star, published_dust = job
+    warnings.simplefilter("ignore")
+    try:
+        source = vx.load(star["source_id"])
+        source.summary = {"ruwe": star["ruwe"]}  # spares a slow query
+        basis = vx.Eclipses.from_gaia(**star)
+        result = source.fit(basis.doubled() if star["double"] else basis, n_null=19)
+        known = published_dust and np.isfinite(star["a0"])
+        dust = (star["a0"], max(star["a0_error"], 0.02)) if known else None
+        infrared = {n: (star[n], star[f"{n}_error"]) for n in ("J", "H", "Ks", "W1", "W2")}
+        parallax = star["parallax"], star["parallax_error"]
+        pair = result.binary_parameters(extinction=dust, parallax=parallax, infrared=infrared)
+    except (LookupError, ValueError, OSError) as error:
+        return {"name": star["name"], "problem": str(error)[:80]}
+    out = {"name": star["name"], "fitted_a0": pair["a0"]}
+    out["flagged"] = any(
+        "misses the" in w or "astrometry" in w or "third star" in w for w in pair.warnings
+    )
+    fitted = np.array([pair[n] for n in NAMES])
+    error = [(pair.summary[n][2] - pair.summary[n][1]) / 2 for n in NAMES]
+
+    def misses(names):  # the catalogue may number the stars the other way round
+        return np.abs(np.log(fitted / [star[n] for n in names])) @ [2, 2, 1, 1]
+
+    order = min((NAMES, SWAPPED), key=misses)
+    for name, value, spread, known in zip(NAMES, fitted, error, order, strict=True):
+        out |= {f"fit_{name}": value, f"fit_{name}_error": spread}
+        out |= {name: star[known], f"{name}_error": star[f"{known}_error"]}
+    return out
+
+
+def collect(stars, name):
+    """Published value, its error, fitted value and its error, for both stars of each binary."""
+    columns = ("{}{}", "{}{}_error", "fit_{}{}", "fit_{}{}_error")
+    return [np.concatenate([stars[c.format(name, k)] for k in (1, 2)]).astype(float)
+            for c in columns]  # fmt: skip
+
+
+def report(stars, label):
+    print(f"\n{label}: {len(stars)} binaries")
+    for name in ("teff", "radius"):
+        known, known_error, value, error = collect(stars, name)
+        miss = 100 * (value / known - 1)
+        middle = np.median(miss)
+        size = np.abs(value - known) / np.hypot(error, np.nan_to_num(known_error))
+        print(
+            f"  {name:7s} {middle:+.1f}% +- {1.48 * np.median(np.abs(miss - middle)):.1f}%, "
+            f"within 5%: {np.mean(np.abs(miss) < 5):.0%}, "
+            f"within 10%: {np.mean(np.abs(miss) < 10):.0%}, "
+            f"within 1 and 2 errors: {np.mean(size < 1):.0%} and {np.mean(size < 2):.0%}"
+        )
+    ratio = stars.fit_teff2 / stars.fit_teff1 / (stars.teff2 / stars.teff1) - 1
+    middle = np.median(ratio)
+    print(
+        f"  temperature ratio {100 * middle:+.1f}% "
+        f"+- {148 * np.median(np.abs(ratio - middle)):.1f}%"
+    )
+
+
+def figure(stars, path):
+    with st.style(8.5):
+        fig, axes = plt.subplots(2, 2, figsize=(7.2, 4.6), sharex="col", layout="constrained",
+                                 height_ratios=(2.3, 1))  # fmt: skip
+        for (top, low), name, label, unit in zip(
+            axes.T, ("teff", "radius"), ("Temperature", "Radius"), ("K", r"R$_\odot$"), strict=True
+        ):
+            for flagged, color, text in (
+                (False, st.BLUE, "No warning"),
+                (True, st.ORANGE, "VariXP warns of a third star or a misfit"),
+            ):
+                known, known_error, value, error = collect(stars[stars.flagged == flagged], name)
+                look = {"fmt": "o", "ms": 4, "color": color, "mec": st.SURFACE, "mew": 0.6,
+                        "elinewidth": 0.7}  # fmt: skip
+                top.errorbar(known, value, error, known_error, label=text, **look)
+                miss, total = 100 * (value / known - 1), 100 * np.hypot(error, known_error) / known
+                near = np.abs(miss) < 35
+                low.errorbar(known[near], miss[near], total[near], **look)
+                for sign, marker in ((1, "^"), (-1, "v")):  # beyond the panel
+                    far = ~near & (np.sign(miss) == sign)
+                    low.plot(known[far], np.full(far.sum(), 31 * sign), marker, ms=5, color=color)
+            known = collect(stars, name)[0]
+            ends = np.array([0.85 * known.min(), 1.15 * known.max()])
+            top.plot(ends, ends, color=st.MUTED, lw=0.9, zorder=0)
+            low.axhline(0, color=st.MUTED, lw=0.9, zorder=0)
+            ticks = (4000, 6000, 10000, 16000) if name == "teff" else (0.5, 1, 2, 4)
+            top.set(xscale="log", yscale="log")
+            for set_ticks in (low.set_xticks, top.set_yticks):
+                set_ticks(ticks, [f"{t:,}" for t in ticks])
+            top.minorticks_off(), low.minorticks_off()
+            top.set(xlim=ends, ylim=ends, ylabel=f"VariXP ({unit})")
+            low.set(ylim=(-35, 35), yticks=(-20, 0, 20), xlabel=f"Published ({unit})")
+            low.set_ylabel("Difference (%)")
+            top.set_title(label, loc="left", weight="bold")
+            st.dress(top), st.dress(low)
+        axes[0, 0].legend(frameon=False, loc="upper left", fontsize=7.5)
+        fig.savefig(path, dpi=300)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--stars", type=int, help="use only the first N")
+    parser.add_argument("--published-dust", action="store_true")
+    parser.add_argument("--figure", type=Path, default=Path("binaries.png"))
+    args = parser.parse_args()
+    stars = pd.read_csv(Path(__file__).with_name("binaries.csv")).head(args.stars or None)
+    load_grid(), response()  # once, before the processes start
+    jobs = [(star, args.published_dust) for star in stars.to_dict("records")]
+    with ProcessPoolExecutor(12) as pool:
+        found = pd.DataFrame(list(pool.map(fit, jobs)))
+    if "problem" in found:
+        print(found.loc[found.problem.notna(), ["name", "problem"]].to_string(index=False))
+        found = found[found.problem.isna()]
+    found["flagged"] = found.flagged.astype(bool)
+    shown = ["name", *(c for n in NAMES for c in (n, f"fit_{n}", f"fit_{n}_error")), "flagged"]
+    print(found[shown].round(2).to_string(index=False))
+    report(found[~found.flagged], "No warning of a third star or a misfit")
+    report(found, "All")
+    figure(found, args.figure)
+    print(args.figure)
+
+
+if __name__ == "__main__":
+    main()

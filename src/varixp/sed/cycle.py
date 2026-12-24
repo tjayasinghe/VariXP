@@ -120,7 +120,8 @@ def fit_cycle(fit: RatioFit, star: StarParameters, n: int = 60, seed: int = 0) -
         )
     if "eclipse" in basis.name.lower():
         out.warnings.append(
-            "This star is eclipsing: these are the values of one star with the same total light."
+            "This star is eclipsing: these are the values of one star with the same total light. "
+            "Use `binary_parameters` for its two stars."
         )
     return out
 

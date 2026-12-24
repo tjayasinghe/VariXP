@@ -36,7 +36,7 @@ MIN_BRIGHTNESS = 0.05  # of the steady spectrum; fainter transits say nothing ab
 @dataclass(eq=False)
 class Reduced:
     """All transits seen by both photometers. ``P``, ``b`` and ``g_band`` are keyed by the
-    number of wavelength terms."""
+    number of wavelength terms, or by ``"own"`` for functions given by the caller."""
 
     transit_id: np.ndarray  # (n,)
     time: np.ndarray  # (n,)
@@ -69,10 +69,10 @@ def unit_ratio(k: int) -> np.ndarray:
     return np.eye(k)[0] if k <= 3 else np.ones(k)
 
 
-def _band_block(s: BandSpectrum, steady: SteadySpectrum, terms: list[int]):
+def _band_block(s: BandSpectrum, steady: SteadySpectrum, terms: list):
     """Unweighted design for every basis, data and inverse error."""
     h0 = s.basis @ steady.coefficients[s.band]
-    basis = np.hstack([wavelength_basis(s.u_wavelength, k) for k in terms])
+    basis = np.hstack([k(s) if callable(k) else wavelength_basis(s.u_wavelength, k) for k in terms])
     design = s.response @ (h0[:, None] * basis)
     model = s.response @ h0
     variance = s.error**2 + (steady.floor[s.band] * model) ** 2
@@ -124,15 +124,20 @@ def _robust_weights(G: np.ndarray, y: np.ndarray, band: np.ndarray):
     return w, float(raw), float(np.sum((w * z) ** 2) / len(kept))
 
 
-def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) -> Reduced:
+def reduce_transits(
+    spectra: list[BandSpectrum], steady: SteadySpectrum, terms, own=None
+) -> Reduced:
     """Reduce transits for every number of wavelength terms in ``terms``.
+
+    ``own`` maps a transit to other functions of wavelength at its ``u``, ``(n_u, K)``. Their
+    matrices are kept under the key ``"own"``.
 
     Transits are judged afresh here, not taken from ``steady.rejected``: a few spikes are removed
     from a transit that is otherwise good, which matters when it is one of few in an eclipse.
     """
     terms = sorted(set(terms))
-    every = [*terms, WEIGHT_TERMS]
-    edges = np.cumsum([0, *every])
+    every = [*terms, *([own] if own else []), WEIGHT_TERMS]
+    keys = [*terms, *(["own"] if own else [])]
     pairs: dict[int, dict[str, BandSpectrum]] = defaultdict(dict)
     for s in spectra:
         pairs[s.transit_id][s.band] = s
@@ -149,6 +154,8 @@ def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) 
         if few:
             dropped[tid] = (time, f"fewer than {MIN_GOOD_SAMPLES} good samples in {few[0]}")
             continue
+        sizes = [own(pair["bp"]).shape[1] if k is own else k for k in every]
+        edges = np.cumsum([0, *sizes])
         inverse_error = np.concatenate([x[2] for x in blocks])
         G = np.concatenate([x[0] for x in blocks]) * inverse_error[:, None]
         y = np.concatenate([x[1] for x in blocks]) * inverse_error
@@ -184,8 +191,8 @@ def reduce_transits(spectra: list[BandSpectrum], steady: SteadySpectrum, terms) 
         n_samples=np.array(n, float),
         misfit=np.array(misfit),
         yy=np.array(yy) / unit,
-        P={k: np.array([p[i] for p in P]) / unit for i, k in enumerate(terms)},
-        b={k: np.array([v[i] for v in b]) / unit for i, k in enumerate(terms)},
+        P={k: np.array([p[i] for p in P]) / unit for i, k in enumerate(keys)},
+        b={k: np.array([v[i] for v in b]) / unit for i, k in enumerate(keys)},
         g_band={k: g_band_average(steady, k) for k in terms},
         dropped=dropped,
     )

@@ -5,6 +5,7 @@ the DR4 coefficients themselves, so that the blurring by the prisms is treated e
 """
 
 from .atmospheres import AtmosphereGrid, load_grid
+from .binary import BinaryParameters, fit_binary
 from .cycle import CycleParameters, fit_cycle
 from .dust import extinction_curve
 from .fit import CoefficientData, StarParameters, fit_star
@@ -12,11 +13,13 @@ from .infrared import InfraredData
 
 __all__ = [
     "AtmosphereGrid",
+    "BinaryParameters",
     "CoefficientData",
     "CycleParameters",
     "InfraredData",
     "StarParameters",
     "extinction_curve",
+    "fit_binary",
     "fit_cycle",
     "fit_star",
     "load_grid",

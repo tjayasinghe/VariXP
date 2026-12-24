@@ -1,6 +1,7 @@
 """Figures, animations and the HTML report."""
 
 from .animate import animate_orbit, animate_timelapse
+from .binary import plot_binary
 from .figures import (
     dashboard,
     plot_depth,
@@ -20,6 +21,7 @@ __all__ = [
     "animate_orbit",
     "animate_timelapse",
     "dashboard",
+    "plot_binary",
     "plot_cycle",
     "plot_depth",
     "plot_light_curve",

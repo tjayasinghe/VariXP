@@ -57,6 +57,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="known extinction in magnitudes, for example from a dust map",
     )
 
+    binary = commands.add_parser("binary", help="both stars of an eclipsing binary")
+    binary.add_argument("source_id")
+    binary.add_argument("--from", dest="origin", default="auto")
+    binary.add_argument("--out", type=Path, default=Path("."))
+    binary.add_argument(
+        "--double-period", action="store_true", help="use twice the period in the DR4 catalogue"
+    )
+    binary.add_argument(
+        "--extinction",
+        nargs=2,
+        type=float,
+        metavar=("A0", "ERROR"),
+        help="known extinction in magnitudes, for example from a dust map",
+    )
+
     calibration = commands.add_parser("calibration", help="show, set or download the ESA file")
     calibration.add_argument("--set", dest="path", type=Path)
     calibration.add_argument("--download", action="store_true", help="1.9 GB from ESA")
@@ -97,6 +112,16 @@ def run(args: argparse.Namespace) -> None:
             print(cycle)
             print(vx.plot.save(vx.plot.plot_cycle(cycle), f"{stem}_cycle.png"))
         return
+    if args.command == "binary":
+        basis = star.timebasis()
+        if not isinstance(basis, vx.Eclipses):
+            raise ValueError(f"DR4 does not list Gaia DR4 {star.source_id} as an eclipsing binary")
+        pair = star.fit(basis.doubled() if args.double_period else basis).binary_parameters(
+            extinction=tuple(args.extinction) if args.extinction else None
+        )
+        print(pair)
+        print(vx.plot.save(vx.plot.plot_binary(pair), f"{stem}_binary.png"))
+        return
     basis = star.periodic(args.period, args.epoch) if args.period else None
     if args.smooth:
         basis = vx.Smooth(args.smooth if args.smooth == "auto" else float(args.smooth))
@@ -107,7 +132,10 @@ def run(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import matplotlib
+
     args = build_parser().parse_args(argv)
+    matplotlib.use("Agg")  # figures go to files, so no window system is needed
     try:
         run(args)
     except (LookupError, ValueError, OSError) as error:
