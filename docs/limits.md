@@ -16,6 +16,11 @@ number.
 
 ## Changes of colour and brightness
 
+- **Close neighbours**: Gaia scans a star in a different direction each time, so more or less light of a close neighbour
+  gets into the spectrum. That can look like a change of colour, even one that passes the test. VariXP looks for neighbours in
+  Gaia's catalogue and warns about those within 1 arcsecond that have at least 1% of the star's light, within 2 with at least
+  5%, or within 3 if they are brighter than the star. Distrust a period near 63 days or one year above all. VariXP does not
+  correct the spectra, and it cannot know about a neighbour that Gaia does not list. [Tests](validation.md#close-neighbours)
 - **Lines and bands**: the colour model is smooth in wavelength, so it cannot follow them. Use
   [local spectra](guide/spectra.md#when-lines-or-bands-change).
 - **Total depth** of a change that is equal at all wavelengths relies on the brightness scale. It is tied to G

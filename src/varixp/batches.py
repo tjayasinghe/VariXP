@@ -68,6 +68,7 @@ NOT_ECLIPSING = (
 LOST = {  # what each request to the Archive is for
     "variability": "the catalogue class, period and eclipses",
     "summary": "the catalogue summary",
+    "neighbours": "the check for close neighbours",
     "photometry": "G photometry",
     "mean_spectrum": "ESA's mean spectrum",
     "infrared": "2MASS and WISE",
@@ -761,9 +762,16 @@ def _ask_archive(source_id: int, settings: dict, requests: int, lost: list[str])
 
     from . import io
 
+    answers = {}
+
+    def near(source_id):
+        answers["summary"].result()  # it holds the position, which must not be asked for twice
+        return io.fetch_neighbours(source_id)
+
     asks = {"variability": (io.fetch_variability, []), "summary": (io.fetch_source, {})}
     if settings["fit"]:
         asks["photometry"] = (io.fetch_photometry, None)
+        asks["neighbours"] = (near, [])
     if settings["parameters"] or settings["binary"]:
         asks["mean_spectrum"] = (io.fetch_mean_spectrum, None)
         asks["infrared"] = (io.fetch_infrared, {})
@@ -772,7 +780,8 @@ def _ask_archive(source_id: int, settings: dict, requests: int, lost: list[str])
     if "infrared" in asks:
         requests -= 1  # that one makes two by itself
     with ThreadPoolExecutor(max(requests, 1)) as pool:
-        answers = {name: pool.submit(ask, source_id) for name, (ask, _) in asks.items()}
+        for name, (ask, _) in asks.items():  # the summary before the neighbours
+            answers[name] = pool.submit(ask, source_id)
     found = {}
     for name, answer in answers.items():
         found[name] = asks[name][1]

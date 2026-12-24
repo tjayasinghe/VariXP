@@ -347,6 +347,33 @@ def test_variability(monkeypatch):
     assert (star["class"], star["period"], star["period_error"]) == ("Hybrid", 2.0, None)
 
 
+def test_neighbours_are_compared_with_the_star_itself(monkeypatch):
+    asked = []
+    place = pd.DataFrame({name: [1.0] for name in archive.SOURCE_COLUMNS} | {"dec": [-2.5e-05]})
+    around = pd.DataFrame(
+        {
+            "source_id": [STAR + 3, STAR, STAR + 1, STAR + 2],
+            "phot_g_mean_flux": [500.0, 1000.0, np.nan, 20.0],
+            "separation": [2.4, 0.0, 0.3, 0.7],
+        }
+    )
+
+    def tap(query):
+        asked.append(query)
+        return around if "separation" in query else place
+
+    monkeypatch.setattr(archive, "tap", tap)
+    near = vio.fetch_neighbours(STAR)
+    assert near == [
+        {"source_id": STAR + 2, "separation": 0.7, "flux_ratio": 0.02},
+        {"source_id": STAR + 3, "separation": 2.4, "flux_ratio": 0.5},
+    ]
+    assert "POINT(1.0, -2.5e-05)" in asked[1] and "< 5.0 / 3600.0" in asked[1]
+    assert vio.fetch_neighbours(STAR) == near and len(asked) == 2  # from the cache
+    around = around[around.source_id != STAR]
+    assert vio.fetch_neighbours(STAR, refresh=True) == []
+
+
 # ------------------------------------------------------------------------------------ bulk
 
 
@@ -404,6 +431,14 @@ def test_catalogue():
     assert vio.fetch_source(STAR)["phot_g_mean_mag"] == pytest.approx(13.4, abs=0.1)
     binary = next(v for v in vio.fetch_variability(STAR) if v["kind"] == "eclipsing binary")
     assert binary["period"] == pytest.approx(0.24046, abs=1e-5)
+
+
+@pytest.mark.network
+def test_neighbours_in_the_archive():
+    near = vio.fetch_neighbours(246797724301643904)  # IQ Per
+    assert [n["source_id"] for n in near] == [246797724302717824]
+    assert near[0]["separation"] == pytest.approx(1.95, abs=0.01)
+    assert near[0]["flux_ratio"] == pytest.approx(0.0049, abs=0.0002)
 
 
 MEAN = pd.DataFrame(
@@ -547,7 +582,8 @@ def test_infrared_belongs_to_the_star_itself(monkeypatch):
     [(2.0355138570176e14, "floating-point"), (2**63, "19 digits"), (0, "19 digits"), ("x", "star")],
 )
 def test_untrustworthy_star_numbers(star, message):
-    for function in (vio.load_epochs, vio.fetch_photometry, vio.fetch_source, vio.fetch_infrared):
+    downloads = (vio.fetch_photometry, vio.fetch_source, vio.fetch_infrared, vio.fetch_neighbours)
+    for function in (vio.load_epochs, *downloads):
         with pytest.raises(ValueError, match=message):
             function(star)
     assert schema.source_number(np.int64(STAR)) == schema.source_number(f"Gaia DR4 {STAR}") == STAR

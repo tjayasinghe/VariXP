@@ -12,6 +12,7 @@ import pytest
 import varixp as vx
 from varixp.cli import main
 from varixp.plot.animate import NothingToShow
+from varixp.quality import neighbour_warning
 from varixp.samples import FOLDER
 
 PERIOD = 0.24045815
@@ -92,6 +93,54 @@ def test_bright_stars_and_transits_without_a_spectrum_are_mentioned(eclipsing):
         warnings.simplefilter("ignore")
         verdict = bright.fit(vx.Periodic(PERIOD, epoch=0.0, harmonics=2), n_null=19).verdict
     assert "false spike" in " ".join(verdict.warnings)
+
+
+def neighbour(separation, flux_ratio):
+    return {"source_id": 1, "separation": separation, "flux_ratio": flux_ratio}
+
+
+@pytest.mark.parametrize(
+    ("near", "words"),
+    [
+        ([], None),
+        ([neighbour(1.95, 0.005)], None),  # IQ Per
+        ([neighbour(0.8, 0.009), neighbour(1.5, 0.04), neighbour(2.5, 0.9)], None),
+        ([neighbour(3.1, 50.0)], None),
+        ([neighbour(0.8, 0.02)], "0.8 arcsec away, with 2% of the light of this one."),
+        ([neighbour(1.5, 0.12)], "1.5 arcsec away, with 12% of the light of this one."),
+        ([neighbour(2.5, 5.61)], "2.5 arcsec away, with 5.6 times the light of this one."),
+        (
+            [neighbour(0.5, 0.1), neighbour(1.8, 0.4), neighbour(2.9, 0.8)],
+            "1.8 arcsec away (the brightest of 2 close stars), with 40% of",
+        ),
+    ],
+)
+def test_only_close_and_bright_neighbours_are_mentioned(near, words):
+    said = neighbour_warning(near)
+    assert said is None if words is None else words in said
+
+
+def test_a_close_neighbour_is_mentioned_with_every_verdict(monkeypatch):
+    def look(source_id):
+        if isinstance(near, Exception):
+            raise near
+        return near
+
+    monkeypatch.setattr(vx.io, "fetch_neighbours", look)
+    near = vx.io.ArchiveError("It is too busy.")
+    pattern = vx.Periodic(29.07, epoch=0.0, harmonics=1)
+    offline = star("quiet_star")
+    assert offline.neighbours == []  # and it did not ask
+    offline._use_archive = True
+    offline.__dict__.pop("neighbours")
+    offline.__dict__.update(summary={}, photometry=None)
+    with pytest.warns(UserWarning, match="without the check for close neighbours. It is too busy"):
+        verdict = offline.fit(pattern, n_null=19).verdict
+    assert "Another star" not in str(verdict)
+    near = [neighbour(0.6, 0.3)]
+    offline.__dict__.pop("neighbours")
+    assert "Another star lies 0.6 arcsec" in str(offline.fit(pattern, n_null=19).verdict)
+    assert "Another star lies 0.6 arcsec" in " ".join(offline.quality().warnings)
 
 
 def test_spectra_of_one_photometer_have_no_calibrated_spectrum():

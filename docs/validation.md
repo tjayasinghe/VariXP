@@ -31,6 +31,23 @@ In short:
     measured the instrument's noise. Other trials with the same stars set how much intervals are widened (10%)
     when VariXP chooses its own settings.
 
+## Close neighbours
+
+Stars from seven patches of sky, 400–500 against 750–900 nm. One patch set the first two limits of the
+[warning](limits.md#changes-of-colour-and-brightness), and two others the limit for brighter neighbours. The table holds only stars
+that did not set the limit they are counted under.
+
+| Check | Result |
+|---|---|
+| Stars with a warning whose colour scatters by more than twice its errors | 78 of 125 |
+| The same for stars without a warning, half of them with a fainter or more distant neighbour | 5 of 260 |
+| A slow change of colour called *supported* | in 4 of 18 stars with a warning and 0 of 18 without a neighbour |
+| Best period in colour close to one year or to 63 days, the rhythms of Gaia's scans | in 11 of 18 stars with a warning and 0 of 18 without a neighbour |
+
+So about four in ten stars with a warning show nothing unusual. ESA's own table of crowded transits is not used. In the first patch,
+only 110 of the 941 neighbours that it lists there are in Gaia's catalogue, and only 18% of the transits with a neighbour have an
+estimate of its light, so the table cannot tell which ones matter.
+
 ## Published stars, repeated
 
 `python scripts/benchmarks.py` downloads three stars and compares VariXP with published work.

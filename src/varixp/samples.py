@@ -37,6 +37,7 @@ def sample(name: str = "eclipsing binary") -> Source:
     )
     # What the Archive would have answered.
     star.summary, star.variability = known["summary"], known["variability"]
+    star.neighbours = known["neighbours"]
     star.infrared, star.esa_parameters = known["infrared"], known["esa_parameters"]
     star.photometry = cache.read_frame(FOLDER / f"{stem}_photometry.parquet")
     star.mean_spectrum = cache.read_frame(FOLDER / f"{stem}_mean.parquet")
