@@ -1,6 +1,6 @@
 # Install
 
-You need Python 3.11 or newer.
+You need Python 3.11 or newer, and Git.
 
 ```
 pip install git+https://github.com/tjayasinghe/VariXP

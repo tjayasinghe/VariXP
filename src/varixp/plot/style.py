@@ -332,7 +332,11 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
 
 def _height(artist) -> float:
     """Height in points as drawn. Some fonts, such as Helvetica Neue, have tall lines."""
-    return 72 * artist.get_window_extent().height / artist.get_figure(root=True).dpi
+    figure = artist.get_figure(root=True)
+    dpi = figure.dpi
+    height = 72 * artist.get_window_extent().height / figure.dpi
+    figure.dpi = dpi  # measuring sets it to 72 on a PDF or SVG canvas
+    return height
 
 
 def hover(artist, label: str, data=None) -> None:

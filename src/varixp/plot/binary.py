@@ -41,7 +41,7 @@ def plot_binary(pair: BinaryParameters):
     """
     with st.style(8.5):
         notes, low = _notes(pair.warnings, 6.3)
-        up = low + (0.0 if pair.fit.verdict.supported else 0.25)  # room for the red label
+        up = low + (0.1 if pair.fit.verdict.supported else 0.35)  # room for the title, red label
         fig = plt.figure(figsize=(st.WIDTHS["double"], 6.5 + up))
         axes = [fig.add_axes([0.1, 0.1, 0.5, 0.5], label=str(k)) for k in range(5)]
         first, second, spectrum, lost, sky = axes

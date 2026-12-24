@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from test_plot import check_text
 
 import varixp as vx
 from varixp.cli import main
@@ -270,6 +271,18 @@ def test_figure_of_a_binary(pair, tmp_path):
     assert "Star 1 eclipsed" in written and "Light of each star" in written
     assert f"{pair['teff1']:,.0f}" in written
     assert vx.plot.save(figure, tmp_path / "pair.png").stat().st_size > 20_000
+    plt.close(figure)
+
+
+@pytest.mark.parametrize("font", ["usual", "tall"])
+@pytest.mark.parametrize("supported", [True, False])
+def test_words_in_the_figure_never_overlap(pair, supported, font, request):
+    if font == "tall":
+        request.getfixturevalue("tall_font")
+    shown = copy.copy(pair)
+    shown.fit = replace(pair.fit, verdict=replace(pair.fit.verdict, supported=supported))
+    figure = vx.plot.plot_binary(shown)
+    check_text(figure)
     plt.close(figure)
 
 
