@@ -205,18 +205,25 @@ relation with temperature and radius, with 15% allowed for its scatter, so they 
 | Radii of 65 Cepheids, 58 without a warning, against [13 published period–radius relations](https://arxiv.org/abs/2602.11994) | with the dust map, a 10-day Cepheid has 71.1 ± 1.0 solar radii here, 61 to 74 in print; log R = 1.852 + 0.717 (log P − 1), slopes of 0.65 to 0.77 in print; scatter 10%. Without the map: 70.5 ± 1.0, scatter 9% |
 | Temperatures of 54 of those Cepheids against Gaia's RVS spectra, as calibrated by ESA | +3.3% ± 5.3% with the dust map, +5.0% ± 4.7% without; ESA's own XP temperatures give −13.1% ± 6.6% |
 | Pulsations added to 55 real stars: temperature changes of 190 to 690 K, radius changes of 2 to 12% | 51 unflagged stars: median size 101% of the truth in temperature and 103% in radius, typical error 9 K and 0.35%; the 68% intervals held the true curves 83% and 76% of the time |
-| Companions added to 46 quiet stars, 92 binaries | temperatures +0.8% ± 1.7%, their ratio +0.1% ± 0.8%, radius −2% ± 4% for star 1 and +3% ± 10% for star 2; the 68% intervals held the truth 61 to 68% of the time |
-| Both stars of 50 published eclipsing binaries, 39 without a warning of a third star or a misfit | with the dust map, those 39: temperatures +0.9% ± 5.0%, their ratio −0.2% ± 2.0%, radii +0.1% ± 4.3%; 94% of temperatures and 90% of radii are within 10% |
-| The same without the dust map | temperatures +2.5% ± 3.4%, their ratio −0.2% ± 1.9%, radii −0.6% ± 3.7%; 94% of temperatures and radii are within 10% |
-| The same with published dust, 36 of the 39 stars | temperatures +0.5% ± 3.6%, radii 0.0% ± 4.6% |
+| Companions added to 46 quiet stars, 92 binaries | temperatures +0.8% ± 1.7%, their ratio +0.1% ± 0.8%, radius −2% ± 4% for star 1 and +3% ± 10% for star 2; the 68% intervals held the truth 61 to 68% of the time, before published binaries widened them |
+| Both stars of 95 published eclipsing binaries without a warning of a third star or a misfit | with the dust map: temperatures +0.7% ± 4.2%, their ratio 0.0% ± 2.6%, radii −0.1% ± 5.7%; 92% of temperatures and 85% of radii are within 10%, and so is the sum of both radii for 98% |
+| 56 of these, not used to develop the fit | temperatures +0.7% ± 3.9%, their ratio +0.1% ± 2.8%, radii −0.2% ± 6.9%; 89% of temperatures and 82% of radii are within 10% |
+| The same 95 without the dust map | temperatures +2.2% ± 3.7%, their ratio −0.1% ± 2.8%, radii −0.9% ± 5.3%; 91% of temperatures and 87% of radii are within 10% |
+| The same with published dust, 72 of the 95 | temperatures +0.5% ± 3.5%, radii 0.0% ± 6.0% |
+| 23 binaries of the LAMOST survey, with less exact radii | temperatures +2.0% ± 4.3%, radii −2% ± 17% |
 
 ESA's parameters come from the same Gaia spectra, so the comparison tests the method, not the truth. The
 pulsations and the companions were made with the same model atmospheres as the fit, so they do not test the
 models. Trials
 on 24 of the 55 stars set part of the error bars.
 
-The rule for when a spectrum may overrule the dust map was chosen with the Cepheids, red dwarfs and
-binaries in this table, so those rows do not test it independently.
+The rule for when a spectrum may overrule the dust map was chosen with the Cepheids, the red dwarfs and
+39 of the 95 binaries, so those do not test it independently. The other 56 and the LAMOST binaries do. The
+rule did as well there as always or never overruling the map, but only 12 new ones fall where it acts. The
+same test exposed a fault in the search for the best fit. The table was made after that was fixed.
+
+The error bars of two-star fits were set with the 95 binaries. When only the 39 or only the 56 set them,
+63 to 76% of the temperatures and radii of the others agreed within one error.
 
 \* Picked at random and never used to develop the detection test. Some may be among the 179 stars that
 measured the instrument's noise. Other trials with the same stars set how much intervals are widened
@@ -229,9 +236,10 @@ map was chosen with these stars. The largest misses are Cepheids that pulse weak
 ![Radii of 65 Cepheids](docs/gallery/cepheid_radii.png)
 
 `python scripts/binaries.py` repeats the test on published binaries, whose radii come from velocities and
-light curves from the ground. `--dust published` and `--dust spectrum` give the other rows:
+light curves from the ground. `--dust published` and `--dust spectrum` give the other rows. The figure
+leaves out the LAMOST binaries and six hotter than 20,000 K:
 
-![Temperatures and radii of 50 eclipsing binaries](docs/gallery/binaries.png)
+![Temperatures and radii of 113 eclipsing binaries](docs/gallery/binaries.png)
 
 ## Known limits
 
@@ -254,8 +262,8 @@ light curves from the ground. `--dust published` and `--dust spectrum` give the 
 - **Temperature and dust** look alike in one spectrum. Without the dust map a few stars allow two very
   different answers, and VariXP then warns.
 - **The dust map helps samples more than single stars.** It removes most of the common offset in
-  temperature. But the typical error for one binary stays at 3.6% (3.5% without the map, 2.8% with
-  published dust), because the map is wrong by different amounts in different places.
+  temperature. But the typical error for one binary falls only from 3.3 to 2.8% (2.4% with published
+  dust), because the map is wrong by different amounts in different places.
 - **The dust map misses dense dust.** For Cepheids behind more than 5 mag it finds about half of what the
   spectra need. VariXP then mostly follows the spectrum, and warns when the two disagree.
 - **Without ESA's mean spectrum** (offline, or when the Archive fails), VariXP uses its own steady
@@ -264,10 +272,15 @@ light curves from the ground. `--dust published` and `--dust spectrum` give the 
 - **Cool stars**: below about 4,000 K the model atmospheres misfit, and the parameters are rough.
 - **Eclipsing stars** through their cycle are fitted as one star. Those temperatures and radii are not
   physical, and VariXP says so. Use `binary_parameters` for the two stars.
-- **Two-star fits run hot without the dust map.** VariXP then finds about 0.08 mag more dust than
-  published for the test binaries, and both stars come out 2 to 3% too hot.
-- **Error bars of two-star fits are too small.** With the dust map they held the published temperatures in
-  45% of cases and the radii in 63%, not 68%. Without it the numbers are 46% and 64%.
+- **Two-star fits run hot without the dust map.** VariXP then finds about 0.05 mag more dust than
+  published for the test binaries, and both stars come out about 2% too hot.
+- **Error bars of two-star fits** include 3.6% for both temperatures at once, 2.5% for both radii at once
+  and 1.3% for the ratio of the radii, which the fit cannot know. With these, 68% of the published values
+  agree within one error, but only about 90% within two, so large misses are more common than usual.
+- **Only one deep eclipse**: when VariXP warns that it sees only one, do not trust the temperature of the
+  second star. In two of six such binaries it was 40 to 60% too low.
+- **Hot binaries**: above 20,000 K Gaia's spectra say little about the temperature. In five binaries the
+  typical error was 8.5%.
 - **Close binaries**: the stars are treated as spheres that do not heat each other. VariXP warns when
   either radius exceeds a quarter of the separation, which includes the 0.24-day showcase star.
 - **Light from a third star** is not fitted. It makes eclipses shallower and the radii wrong. VariXP warns

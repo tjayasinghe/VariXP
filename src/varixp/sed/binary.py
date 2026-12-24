@@ -72,7 +72,7 @@ BIN = 3  # nm, step of the model spectra, finer than what the prisms resolve
 N_FUNCTIONS = 18  # functions of wavelength that describe what an eclipse can do to a spectrum
 RADIUS_RATIOS = (0.35, 0.6, 0.85, 1.0, 1.2, 1.7)  # of star 2 to star 1, to start from
 NOT_SEEN = 0.01  # depth of an eclipse without spectra
-N_KEPT = 6  # starts that are followed to the end
+N_KEPT = 6  # starts of each kind that are followed to the end
 ECLIPSE_MISFIT = 0.025  # of the G light, more than in any well-behaved binary
 CLOSE = 0.25  # radius over semi-major axis above which a star is no longer a sphere
 
@@ -84,6 +84,12 @@ XP_COLOUR = 0.004  # of the colour of a transit, beyond its noise
 XP_OTHER = 0.002  # of every other function
 STEADY = 0.03  # of the spectrum outside eclipse
 SURFACE = 0.01  # of the surface brightness of one model star relative to the other
+
+# Errors that a fit cannot know: models, dust and stars that are not spheres. With these, 68% of 95
+# published binaries agree. Both temperatures are off together, so their ratio needs nothing more.
+TEFF_UNKNOWN = 0.036
+SIZE_UNKNOWN = 0.025  # of both radii at once
+RATIO_UNKNOWN = 0.013  # of the ratio of the radii
 
 
 @dataclass
@@ -219,7 +225,11 @@ class BinaryModel:
         self.duration = basis.duration
         self.secondary = basis.secondary_phase
         self.single = StarModel(data, parallax, infrared, extinction, metallicity, rv, grid)
-        self.first = self.single.optimise()[0]  # the one star that comes closest
+        self.alone = self.single.optimise()  # single stars that come close, the best one first
+        self.first = self.alone[0]
+        if extinction is not None:  # with two stars the best answer may need other dust
+            free = StarModel(data, parallax, infrared, None, metallicity, rv, grid).optimise()
+            self.alone += [p for p in free if all(abs(p[0] - q[0]) > 0.03 for q in self.alone)]
         self._coarse()
         self.functions = _Functions(fit, self.single, self.first[3])
         reduced = reduce_transits(spectra, fit.steady, (2,), own=self.functions.at)
@@ -478,16 +488,19 @@ class BinaryModel:
 
     def optimise(self) -> list[np.ndarray]:
         """Best fit first, then any other solution that the data cannot rule out."""
-        first, second = self._depths()
-        if second <= NOT_SEEN:
-            ratios = {0.05, 0.4, 0.9}
-        else:  # few spectra may hit the middle of an eclipse
-            measured = min(second / first, 1.0)
-            ratios = {measured, measured**0.5, min(1.0, 2 * measured)}
-        starts = [self._start(k, j) for j in ratios for k in RADIUS_RATIOS]
-        self.set_errors(starts[len(RADIUS_RATIOS) // 2])
-        found = [self._least_squares(p, 25) for p in starts]
-        found = sorted(found, key=lambda p: -self.log_probability(p)[0])[:N_KEPT]
+        orbits = [self.secondary]
+        if self.secondary is not None and abs(self.secondary - 0.5) > 0.1 * self.duration:
+            orbits.append(0.5)  # the listed phase may be the edge of an eclipse half an orbit away
+        starts = [
+            [self._start(k, j, one, c) for j in self._ratios(c) for k in RADIUS_RATIOS]
+            for one in self.alone
+            for c in orbits
+        ]
+        self.set_errors(starts[0][len(RADIUS_RATIOS) // 2])
+        found = []
+        for group in starts:
+            tried = [self._least_squares(p, 25) for p in group]
+            found += sorted(tried, key=lambda p: -self.log_probability(p)[0])[:N_KEPT]
         for _ in range(3):
             best = max(found, key=lambda p: self.log_probability(p)[0])
             self._mean_errors(best)
@@ -532,12 +545,23 @@ class BinaryModel:
             size = _inflation(g, self._depth(self.g_time) > 0, 0.455)
             self.g_error = self.g_error * np.sqrt(size)
 
-    def _start(self, k: float, ratio: float) -> np.ndarray:
-        """A binary that has about the right light, for given ratios of radius and brightness.
+    def _ratios(self, secondary: float | None) -> tuple[float, ...]:
+        """Ratios of surface brightness to start from, if star 2 hides at this phase."""
+        first, second = self._depths(secondary)
+        if second <= NOT_SEEN:
+            return 0.05, 0.4, 0.9
+        measured = min(second / first, 1.0)
+        return measured, measured**0.5, 0.9  # few spectra may hit the middle of an eclipse
 
-        ``ratio`` is the surface brightness of star 2 divided by that of star 1.
+    def _start(
+        self, k: float, ratio: float, one: np.ndarray, secondary: float | None
+    ) -> np.ndarray:
+        """A binary that has about the light of ``one`` star, for given ratios of the two.
+
+        ``k`` is the radius of star 2 divided by that of star 1, and ``ratio`` the same for their
+        surface brightness. Star 2 hides at the phase ``secondary``.
         """
-        ln_teff, _, z, a0, ln_angle = self.first[:5]
+        ln_teff, _, z, a0, ln_angle = one[:5]
         nodes = np.linspace(*self.single.grid.limits()[0] * [1.001, 0.999], 400)
         light = self.grid.flux(nodes, 4.3, z, extend=True)[:, : self.n].mean(axis=1)
         t1 = np.exp(ln_teff)
@@ -548,7 +572,7 @@ class BinaryModel:
         brightness = np.interp([np.exp(ln_teff), t1, t2], nodes, light)
         angle = ln_angle + 0.5 * np.log(brightness[0] / (brightness[1] + k**2 * brightness[2]))
         if self.single.parallax is not None:
-            ln_d = self.first[5]
+            ln_d = one[5]
         else:  # an ordinary star of this temperature
             ln_d = np.log((t1 / SUN_TEFF) ** 1.1 * R_SUN / PARSEC) - angle
         radius = angle + ln_d + np.log(PARSEC / R_SUN)
@@ -556,8 +580,8 @@ class BinaryModel:
         p[:4] = np.log(t1), np.log(t2), radius, radius + np.log(k)
         p[4:6] = usual_mass(p[:2] / np.log(10), p[2:4] / np.log(10)) * np.log(10)
         p[6:9] = z, a0, ln_d
-        if self.secondary is not None:
-            p[10] = np.clip((self.secondary - 0.5) * np.pi / 2, -0.6, 0.6)
+        if secondary is not None:
+            p[10] = np.clip((secondary - 0.5) * np.pi / 2, -0.6, 0.6)
         sum_radii = np.exp(p[2:4]).sum() / self.axis(p[None])[0]
         room = np.min(roche_lobe(p[None, 4:6])[0] * self.axis(p[None]) / np.exp(p[2:4]))
         room *= 0.9 * (1 - np.hypot(p[10], p[11]))
@@ -570,13 +594,13 @@ class BinaryModel:
         misfit = now["g"] - self.g if len(self.g) else now["ratio"][..., 0] - self.brightness
         return trial[np.minimum(np.abs(misfit), 0.1).sum(axis=1).argmin()]
 
-    def _depths(self) -> tuple[float, float]:
+    def _depths(self, secondary: float | None) -> tuple[float, float]:
         """Rough depths of both eclipses in G, or in XP without it."""
         time, light = (self.g_time, self.g) if len(self.g) else (self.time, self.brightness)
         phase = (time - self.epoch) / self.period
         level = np.median(light[self._depth(time) < 0]) if (self._depth(time) < 0).any() else 1.0
         out = []
-        for centre in (0.0, self.secondary):
+        for centre in (0.0, secondary):
             if centre is None:
                 out.append(NOT_SEEN)
                 continue
@@ -683,7 +707,7 @@ def fit_binary(
         starts.append(near if possible else p)
     chain = sample(model.log_probability, starts, 0.01 * UNITS, n_steps, rng)
     flat = chain[n_steps // 3 :: 5].reshape(-1, len(NAMES))
-    samples = _physical(model, flat)
+    samples = _physical(model, _widened(flat, rng))
     summary = {}
     for name, values in samples.items():
         low, middle, high = np.percentile(values, [16, 50, 84])
@@ -695,7 +719,7 @@ def fit_binary(
 
 def _warnings(pair: BinaryParameters) -> list[str]:
     out, model = [], pair.model
-    first, second = model._depths()
+    first, second = model._depths(model.secondary)
     middle = model.predict(pair.best, g_time=np.array([model.epoch]))["g"][0, 0]
     first = max(first, 1 - middle)  # there may be no spectrum in the middle
     phase = (model.time - model.epoch) / model.period
@@ -765,6 +789,15 @@ def _third_light(fit: RatioFit, secondary: float | None) -> bool:
         if excess < max(0.1 * value[red], 3 * noise):
             return False
     return True
+
+
+def _widened(p: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Samples that also scatter by the errors that the fit cannot know."""
+    p = p.copy()
+    teff, size, ratio = rng.standard_normal((3, len(p), 1))
+    p[:, :2] += TEFF_UNKNOWN * teff
+    p[:, 2:4] += SIZE_UNKNOWN * size + RATIO_UNKNOWN / 2 * ratio * [-1, 1]
+    return p
 
 
 def _physical(model: BinaryModel, p: np.ndarray) -> dict[str, np.ndarray]:

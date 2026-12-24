@@ -14,7 +14,15 @@ from varixp.model import fit_ratio
 from varixp.products.spectra import calibrated_bases
 from varixp.sed import AtmosphereGrid, CoefficientData, fit_binary
 from varixp.sed.atmospheres import OPTICAL
-from varixp.sed.binary import ORBIT, limb_weights, usual_mass
+from varixp.sed.binary import (
+    ORBIT,
+    RATIO_UNKNOWN,
+    SIZE_UNKNOWN,
+    TEFF_UNKNOWN,
+    BinaryModel,
+    limb_weights,
+    usual_mass,
+)
 from varixp.sed.dust import extinction_curve
 from varixp.sed.fit import PARSEC, R_SUN, SUN_LOGG
 from varixp.sed.orbit import hidden, limb_darkening, separation
@@ -192,6 +200,46 @@ def test_both_stars_are_recovered(pair):
     assert pair["eccentricity"] < 0.03
     text = str(pair)
     assert "Star 1" in text and "Rsun" in text
+
+
+def test_search_does_not_rely_on_the_listed_second_eclipse(pair, monkeypatch):
+    """Gaia may list the edge of the second eclipse, which then looks shallow. UZ Dra is a case."""
+    model = copy.copy(pair.model)
+    model.single = copy.copy(model.single)
+    model.secondary = 0.5 + 0.55 * DURATION
+    starts = []
+    best = pair.best
+    monkeypatch.setattr(model, "_least_squares", lambda p, *_: (starts.append(p), best)[1])
+    model.optimise()
+    e_cos = np.array([p[10] for p in starts])
+    round_orbit = np.abs(e_cos) < 1e-9
+    assert round_orbit.any() and (e_cos > 0.5 * DURATION).any()
+    assert any(p[1] - p[0] > np.log(0.95) for p in np.array(starts)[round_orbit])  # alike stars
+
+
+def test_search_also_tries_other_dust_than_given(grid, pair):
+    spectra, steady, g, basis = make_binary(grid)
+    fit = fit_ratio(spectra, steady, basis, anchor=g, n_null=19)
+    data = CoefficientData.from_steady(fit.steady)
+    parallax, metallicity = (1000 / DISTANCE, 0.03), (0.0, 0.2)
+    model = BinaryModel(spectra, fit, data, g, parallax, None, (2.0, 0.05), metallicity, 3.1, grid)
+    dust = [p[3] for p in model.alone]
+    assert dust[0] == pytest.approx(2.0, abs=0.2)
+    assert min(dust) == pytest.approx(A0, abs=0.2)
+
+
+def test_errors_include_what_a_fit_cannot_know(pair):
+    def error(name):
+        middle, low, high = pair.summary[name]
+        return (high - low) / 2 / middle
+
+    for k in (1, 2):
+        assert TEFF_UNKNOWN < error(f"teff{k}") < 2 * TEFF_UNKNOWN
+        assert error(f"radius{k}") > np.hypot(SIZE_UNKNOWN, RATIO_UNKNOWN / 2)
+    assert error("teff_ratio") < TEFF_UNKNOWN / 2  # both temperatures are off together
+    assert error("radius_ratio") > RATIO_UNKNOWN
+    radius, teff = pair.samples["radius1"], pair.samples["teff1"]
+    np.testing.assert_allclose(pair.samples["luminosity1"], radius**2 * (teff / 5772) ** 4)
 
 
 def test_figure_of_a_binary(pair, tmp_path):
