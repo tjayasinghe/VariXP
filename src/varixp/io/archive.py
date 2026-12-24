@@ -121,6 +121,17 @@ def fetch_epochs(source_id: int, patience: float | None = None) -> pd.DataFrame:
     return schema.normalise(raw, _origin(source_id, "EPOCH_SPECTRUM_XP"))
 
 
+def fetch_mean_spectrum(source_id: int, patience: float | None = None) -> pd.DataFrame:
+    """ESA's mean spectrum of one source, as one row of coefficients, errors and correlations."""
+    raw = datalink(source_id, "MEAN_SPECTRUM_XP", "bp_coefficients", patience)
+    if raw is None or raw.empty:
+        raise KeyError(f"Gaia DR4 has no mean BP/RP spectrum of source {source_id}.")
+    names = [f"{b}_{x}" for b in ("bp", "rp") for x in schema.MEAN_COLUMNS]
+    # The coefficients have double precision, unlike most arrays that ESA releases.
+    cells = {name: [schema.parse_text(raw[name].iloc[0])] for name in names}
+    return pd.DataFrame({"source_id": [int(source_id)]} | cells)
+
+
 # ----------------------------------------------------------------------------- photometry
 
 

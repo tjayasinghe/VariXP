@@ -69,13 +69,22 @@ def load_epochs(source_id: int, source: str | Path = "auto", refresh: bool = Fal
 def fetch_mean_spectrum(source_id: int, refresh: bool = False) -> pd.DataFrame:
     """ESA's own DR4 mean spectrum of one source: one row of coefficients, errors, correlations.
 
-    It comes from the bulk files, which hold every source that has one, and is kept in
-    :func:`cache_dir`. The first load transfers up to about 130 MB.
+    It comes from the Archive (about 20 kB), or from the bulk files if the Archive does not answer
+    within 45 s, which transfers up to about 130 MB. It is kept in :func:`cache_dir`.
     """
-    path = cache.entry("bulk", f"{int(source_id)}_xp_mean.parquet")
-    if refresh or not path.exists():
-        cache.write_frame(bulk.fetch_mean_spectrum(source_id), path)
-    return cache.read_frame(path)
+    source_id = int(source_id)
+    paths = {route: cache.entry(route, f"{source_id}_xp_mean.parquet") for route in ROUTES}
+    have = [path for path in paths.values() if path.exists()]
+    if have and not refresh:
+        return cache.read_frame(have[0])
+    try:
+        frame = archive.fetch_mean_spectrum(source_id, archive.SHORT_PATIENCE)
+        route = "archive"
+    except ArchiveError as error:
+        warnings.warn(f"{error} Reading ESA's bulk files instead.", stacklevel=2)
+        frame, route = bulk.fetch_mean_spectrum(source_id), "bulk"
+    cache.write_frame(frame, paths[route])
+    return cache.read_frame(paths[route])
 
 
 def _load_auto(source_id: int, refresh: bool) -> pd.DataFrame:

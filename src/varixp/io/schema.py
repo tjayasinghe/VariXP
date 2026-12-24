@@ -38,6 +38,7 @@ COLUMNS = (
     *(f"{band}_{name}" for band in BANDS for name in _FLAGS),
 )
 SAMPLES = tuple(f"{b}_{n}" for b in BANDS for n in ("pseudo_wavelength", "flux", "flux_error"))
+MEAN_COLUMNS = ("coefficients", "coefficient_errors", "coefficient_correlations")
 MASKS = tuple(f"{b}_masked_samples" for b in BANDS)
 
 _MISSING = {"", "null", "none", "nan", "--"}

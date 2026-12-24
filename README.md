@@ -98,7 +98,7 @@ star.fit(star.timebasis().doubled())  # when Gaia lists half the true period
 ```
 
 Spectra come from the Gaia Archive. If it does not answer within 45 seconds, VariXP reads ESA's bulk
-files, which hold stars brighter than G = 16.
+files, which hold stars brighter than G = 16. ESA's mean spectra work the same way.
 
 Two situations need a choice from you, and VariXP warns about both:
 
@@ -168,6 +168,9 @@ Claret & Bloemen (2011). It needs no velocities. The masses, which set the size 
 relation with temperature and radius, with 15% allowed for its scatter, so they are assumed, not measured.
 
 ![Both stars of WX Cephei](docs/gallery/two_stars.png)
+
+A first catalogue of 141 systems from one patch of sky is in [`catalogue/`](catalogue/README.md). Most of them
+nearly touch, so only four pass every check.
 
 ## Published results, repeated
 

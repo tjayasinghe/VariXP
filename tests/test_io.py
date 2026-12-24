@@ -401,6 +401,32 @@ def test_catalogue():
     assert binary["period"] == pytest.approx(0.24046, abs=1e-5)
 
 
+MEAN = pd.DataFrame(
+    {"source_id": [STAR]}
+    | {f"{b}_coefficients": ["(1234.567890123456, -2.0)"] for b in ("bp", "rp")}
+    | {f"{b}_coefficient_errors": ["(1.5, 0.5)"] for b in ("bp", "rp")}
+    | {f"{b}_coefficient_correlations": ["(0.25,)"] for b in ("bp", "rp")}
+).to_csv(index=False)
+
+
+def test_mean_spectrum_from_the_archive_then_bulk(server, monkeypatch):
+    server[0].append(Reply(zipped(MEAN_SPECTRUM_XP=MEAN)))
+    first = vio.fetch_mean_spectrum(STAR)
+    assert first.bp_coefficients[0].tolist() == [1234.567890123456, -2.0]  # not rounded
+    assert first.rp_coefficient_correlations[0].tolist() == [0.25]
+    vio.fetch_mean_spectrum(STAR)  # no replies left, so this must come from the cache
+    server[0].append(Reply(zipped()))
+    with pytest.raises(KeyError, match="no mean BP/RP spectrum"):
+        vio.fetch_mean_spectrum(STAR + 1)
+
+    monkeypatch.setattr(archive, "SHORT_PATIENCE", -1)
+    monkeypatch.setattr(bulk, "fetch_mean_spectrum", lambda source_id: first)
+    server[0].append(requests.ConnectionError())
+    with pytest.warns(UserWarning, match="bulk files instead"):
+        second = vio.fetch_mean_spectrum(STAR, refresh=True)
+    assert second.bp_coefficients[0].tolist() == first.bp_coefficients[0].tolist()
+
+
 def test_auto_falls_back_to_bulk_and_reuses_the_copy(monkeypatch):
     frame = vio.read_epochs(SHOWCASE)
     calls = []
