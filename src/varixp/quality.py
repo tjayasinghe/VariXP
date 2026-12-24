@@ -16,6 +16,11 @@ BRIGHT = (
     "show a false spike of 10% or more near 640 nm, where BP hands over to RP."
 )
 
+# A neighbour within this many arcsec matters from this share of the star's own light. Of 125 such
+# stars that were not used to set these limits, 78 scattered in colour by more than twice their
+# errors, against 5 of 260 others.
+DISTURBING = ((1.0, 0.01), (2.0, 0.05), (3.0, 1.0))
+
 
 def is_bright(gates) -> bool:
     """Whether most transits are gated: exposed for a shorter time, because the star is bright."""
@@ -113,6 +118,29 @@ def _band_warnings(own: pd.DataFrame, band: str) -> list[str]:
             "change is not a difference between gates."
         )
     return out
+
+
+def neighbour_warning(neighbours: list[dict]) -> str | None:
+    """Warn of another star so close and bright that it could fake a change of colour.
+
+    ``neighbours`` is what :func:`varixp.io.fetch_neighbours` returns.
+    """
+    close = [
+        n
+        for n in neighbours
+        if any(n["separation"] <= r and n["flux_ratio"] >= share for r, share in DISTURBING)
+    ]
+    if not close:
+        return None
+    worst = max(close, key=lambda n: n["flux_ratio"])
+    ratio = worst["flux_ratio"]
+    light = f"{ratio:.1f} times" if ratio >= 1 else f"{100 * ratio:.0f}% of"
+    more = f" (the brightest of {len(close)} close stars)" if len(close) > 1 else ""
+    return (
+        f"Another star lies {worst['separation']:.1f} arcsec away{more}, with {light} the light of "
+        "this one. How much of it gets into a spectrum depends on the direction of Gaia's scan, "
+        "which can look like a change of colour, often with a period near 63 days or one year."
+    )
 
 
 def mask_warnings(spectra: list[BandSpectrum]) -> list[str]:

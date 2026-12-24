@@ -445,6 +445,7 @@ def test_archive_is_asked_politely(monkeypatch):
     busy = io.ArchiveError("It is too busy.")
     monkeypatch.setattr(io, "fetch_variability", answer([]))
     monkeypatch.setattr(io, "fetch_source", answer(busy))
+    monkeypatch.setattr(io, "fetch_neighbours", answer([{"source_id": 1}]))
     monkeypatch.setattr(io, "fetch_photometry", answer(KeyError("none")))
     monkeypatch.setattr(io, "fetch_mean_spectrum", answer("table"))
     monkeypatch.setattr(io, "fetch_infrared", answer({"J": [9, 0.1]}, requests=2))
@@ -455,7 +456,15 @@ def test_archive_is_asked_politely(monkeypatch):
     assert 2 <= most <= 3
     assert found["summary"] == {} and found["photometry"] is None
     assert found["infrared"] == {"J": [9, 0.1]}
-    assert lost == ["Continuing without the catalogue summary. It is too busy."]
+    assert found["neighbours"] == []  # nobody can look around a star without a position
+    assert lost == [
+        "Continuing without the catalogue summary. It is too busy.",
+        "Continuing without the check for close neighbours. It is too busy.",
+    ]
+    monkeypatch.setattr(io, "fetch_source", answer({"ra": 1.0}))
+    for most_requests in (1, 3):  # with one at a time, nothing may wait for a request behind it
+        found = module._ask_archive(STAR, settings, most_requests, [])
+        assert found["neighbours"] == [{"source_id": 1}]
 
     monkeypatch.setattr(io, "fetch_variability", answer(busy))
     with pytest.raises(io.ArchiveError):  # or the star would pass for one without a period

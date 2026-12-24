@@ -14,6 +14,7 @@ from . import archive, bulk
 from .archive import (
     fetch_esa_parameters,
     fetch_infrared,
+    fetch_neighbours,
     fetch_photometry,
     fetch_source,
     fetch_variability,
@@ -29,6 +30,7 @@ __all__ = [
     "fetch_esa_parameters",
     "fetch_infrared",
     "fetch_mean_spectrum",
+    "fetch_neighbours",
     "fetch_photometry",
     "fetch_source",
     "fetch_variability",

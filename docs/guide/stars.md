@@ -43,8 +43,12 @@ star = vx.sample()
 star.summary  # position, magnitudes, colour, parallax
 star.variability  # class, period and eclipses, from the DR4 variability tables
 star.photometry  # G, BP and RP at each transit
+star.neighbours  # other stars within 5 arcseconds, with their distance and brightness
 star.quality()  # which transits are usable, and why others are not
 ```
+
+A close and bright neighbour can fake a change of colour. VariXP then says so with every result.
+[When that happens](../limits.md#changes-of-colour-and-brightness)
 
 ## Light curves in any band
 

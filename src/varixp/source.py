@@ -29,7 +29,7 @@ from .export import save, to_table
 from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
 from .plot.animate import NothingToShow
-from .quality import BRIGHT, is_bright, mask_warnings, quality_report
+from .quality import BRIGHT, is_bright, mask_warnings, neighbour_warning, quality_report
 from .sed import (
     BinaryParameters,
     CoefficientData,
@@ -203,6 +203,18 @@ class Source:
             return {}
         return _optional(io.fetch_source, self.source_id, {}, "the catalogue summary")
 
+    @cached_property
+    def neighbours(self) -> list[dict]:
+        """Other stars in DR4 within 5 arcsec, the nearest first.
+
+        Each has a ``source_id``, a ``separation`` in arcsec and a ``flux_ratio``, its G flux
+        divided by that of this star. A close and bright one can fake a change of colour. Then
+        :meth:`fit` and :meth:`quality` warn.
+        """
+        if not self._use_archive:
+            return []
+        return _optional(io.fetch_neighbours, self.source_id, [], "the check for close neighbours")
+
     @property
     def parallax(self) -> tuple[float, float] | None:
         """Parallax and error in mas, after ESA's own correction (``tentative_parallax_bias``).
@@ -253,6 +265,8 @@ class Source:
         if empty := len(self.epochs) - self.n_transits:
             have = "transit has" if empty == 1 else "transits have"
             report.warnings.insert(0, f"{empty} more {have} no spectrum in DR4.")
+        if crowded := neighbour_warning(self.neighbours):
+            report.warnings.append(crowded)
         return report
 
     # --------------------------------------------------------------------------- products
@@ -590,7 +604,11 @@ class Source:
         if period and getattr(timebasis, "epoch", 0.0) is None:
             timebasis = replace(timebasis, epoch=self._time_of_minimum(period))
         options.setdefault("anchor", self.anchor())
-        fit = fit_ratio(self.spectra, self.steady, timebasis, **options)
+        with ThreadPoolExecutor(1) as pool:  # the Archive is slow, so ask while the fit runs
+            neighbours = pool.submit(lambda: self.neighbours)
+            fit = fit_ratio(self.spectra, self.steady, timebasis, **options)
+        if crowded := neighbour_warning(neighbours.result()):
+            fit.verdict.warnings.append(crowded)
         if period and given:
             best = products.refine_period(self.spectra, self.steady, period)
             if not best.covered:

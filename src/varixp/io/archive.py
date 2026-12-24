@@ -317,6 +317,38 @@ def fetch_source(source_id: int, refresh: bool = False) -> dict:
     return found
 
 
+NEARBY = 5.0  # arcsec
+_NEARBY = """SELECT source_id, phot_g_mean_flux,
+DISTANCE(POINT({ra!r}, {dec!r}), POINT(ra, dec)) * 3600 AS separation FROM gaiadr4.gaia_source
+WHERE DISTANCE(POINT({ra!r}, {dec!r}), POINT(ra, dec)) < {radius} / 3600.0"""
+
+
+def fetch_neighbours(source_id: int, refresh: bool = False) -> list[dict]:
+    """Other stars of ``gaiadr4.gaia_source`` within 5 arcsec, the nearest first.
+
+    Each has a ``source_id``, a ``separation`` in arcsec and a ``flux_ratio``: its G flux divided
+    by that of the star itself. Stars without a G flux are left out.
+    """
+    source_id = source_number(source_id)
+
+    def download() -> list[dict]:
+        star = fetch_source(source_id)
+        found = tap(_NEARBY.format(ra=star["ra"], dec=star["dec"], radius=NEARBY))
+        found = found.dropna(subset="phot_g_mean_flux").sort_values("separation")
+        itself = found["source_id"] == source_id
+        if not itself.any():
+            return []
+        flux = float(found["phot_g_mean_flux"][itself].iloc[0])
+        near = found[~itself]
+        rows = zip(near["source_id"], near["separation"], near["phot_g_mean_flux"], strict=True)
+        return [
+            {"source_id": int(i), "separation": float(s), "flux_ratio": float(f) / flux}
+            for i, s, f in rows
+        ]
+
+    return _cached_json(f"{source_id}_neighbours.json", download, refresh)
+
+
 # In steps, because the Archive gives up on one query that joins all of it.
 _IN_DR3 = """SELECT dr3_source_id, angular_distance FROM gaiadr4.dr3_neighbourhood
 WHERE source_id = {source_id} ORDER BY angular_distance"""
