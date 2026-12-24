@@ -1,0 +1,15 @@
+name: An idea
+description: Something VariXP cannot do yet
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to find out about your stars?
+      description: The goal helps more than the feature. An example star is very welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could it work?

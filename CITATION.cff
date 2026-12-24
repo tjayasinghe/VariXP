@@ -1,7 +1,13 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata from this file."
 title: VariXP
-abstract: "Time-resolved spectroscopy with Gaia DR4 epoch BP/RP spectra."
+abstract: "Time-resolved spectroscopy with Gaia DR4: how the spectra of variable stars change."
+keywords:
+  - astronomy
+  - spectroscopy
+  - variable stars
+  - eclipsing binaries
+  - Gaia
 type: software
 authors:
   - family-names: Jayasinghe

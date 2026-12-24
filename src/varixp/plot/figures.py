@@ -16,7 +16,7 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import FuncFormatter, LogLocator
 from matplotlib.transforms import ScaledTranslation
 
-from ..core import LightCurve, Periodogram, QualityReport, RatioFit, Spectrum, Verdict
+from ..core import LightCurve, Periodogram, QualityReport, RatioFit, Spectrum, Verdict, visit_labels
 from . import style as st
 
 MAP_RANGE = (400.0, 1000.0)
@@ -49,6 +49,28 @@ def _finish(fig, ax, own: bool, draw_header, left=0.68, right=0.2, bottom=0.66) 
     top = draw_header()
     _place(ax, left, bottom, w - left - right, h - bottom - top - 0.1)
     _credit(fig)
+
+
+def _notes(warnings, width: float) -> tuple[list[str], float]:
+    """Warnings as lines of small text ``width`` inches wide, and the height they need."""
+    lines = []
+    for text in warnings:
+        first, *rest = st.wrap(text, width - 0.12, 7.5)
+        lines += [f"•  {first}", *(f"    {line}" for line in rest)]
+    return lines, 0.145 * len(lines) + 0.2 if lines else 0.0
+
+
+def _write_notes(fig, lines: list[str], height: float, left: float = 0.68) -> None:
+    w, h = fig.get_size_inches()
+    fig.text(
+        left / w,
+        height / h,
+        "\n".join(lines),
+        va="top",
+        size=7.5,
+        color=st.INK2,
+        linespacing=1.4 * 0.145 * 72 / (1.4 * 7.5 * 1.2),
+    )
 
 
 def _credit(fig) -> None:
@@ -124,14 +146,19 @@ def _is_magnitude(unit: str) -> bool:
 
 def _offset_step(lc: LightCurve, order, sign: float) -> float:
     """Smallest round offset that keeps neighbouring light curves apart."""
-    used = lc.flux[lc.used] * sign
+    used = lc.flux[lc.used][:, order] * sign
+    used = used[:, np.isfinite(used).any(axis=0)]  # a passband may have no value at all
     noise = np.nanmedian(lc.error[lc.used]) if lc.used.any() else 0.0
     if lc.model is not None:
         curves = lc.model[:, order] * sign
         need = np.nanmax(curves[:, 1:] - curves[:, :-1])
+    elif used.shape[1] > 1:
+        low, high = np.nanpercentile(used, [2, 98], axis=0)
+        need = np.max(high[1:] - low[:-1])
     else:
-        need = np.nanmax(np.nanpercentile(used, 98, axis=0) - np.nanpercentile(used, 2, axis=0))
-    need = max(need, 0) + max(8 * noise, 0.12 * np.nanpercentile(np.ptp(used, axis=0), 50))
+        need = 0.0
+    size = np.median(np.nanmax(used, axis=0) - np.nanmin(used, axis=0)) if used.size else 1.0
+    need = max(need, 0) + max(8 * noise, 0.12 * size)
     power = 10 ** np.floor(np.log10(need)) if need > 0 else 1.0
     return float(next(s * power for s in (1, 1.5, 2, 3, 4, 5, 6, 8, 10) if s * power >= need))
 
@@ -139,15 +166,16 @@ def _offset_step(lc: LightCurve, order, sign: float) -> float:
 def _flux_limits(values, used, model) -> tuple[float, float]:
     """Limits set by the model and the bulk of the used transits, not by single outliers."""
     y = values[used & np.isfinite(values)]
+    if len(y):
+        a, b = np.percentile(y, [5, 95])
+        bulk = y[(y > a - 0.6 * (b - a)) & (y < b + 0.6 * (b - a))] if b > a else y
+        lo, hi = bulk.min(), bulk.max()
     if model is not None and np.isfinite(model).any():
-        lo, hi = np.nanmin(model), np.nanmax(model)
+        low, high = np.nanmin(model), np.nanmax(model)
+        lo, hi = (min(lo, low), max(hi, high)) if len(y) else (low, high)
         near = y[(y > lo - 0.35 * (hi - lo) - 0.02) & (y < hi + 0.35 * (hi - lo) + 0.02)]
         lo, hi = min(lo, near.min(initial=lo)), max(hi, near.max(initial=hi))
-    elif len(y):
-        a, b = np.percentile(y, [5, 95])
-        near = y[(y > a - 0.6 * (b - a)) & (y < b + 0.6 * (b - a))] if b > a else y
-        lo, hi = near.min(), near.max()
-    else:
+    elif not len(y):
         lo, hi = 0.0, 1.0
     pad = 0.07 * (hi - lo) or 0.02
     return lo - pad, hi + pad
@@ -162,8 +190,11 @@ def _draw_model(ax, x, y, gaps, color, zorder=3, **kw):
     return line
 
 
-def _draw_points(ax, x, y, error, used, color, marker, size, label) -> None:
-    """Used transits filled, rejected ones hollow, and any beyond the axis as edge arrows."""
+def _draw_points(ax, x, y, error, used, color, marker, size, label) -> bool:
+    """Used transits filled, rejected ones hollow, and any beyond the axis as edge arrows.
+
+    Returns whether there are such arrows.
+    """
     lo, hi = sorted(ax.get_ylim())
     inside = (y >= lo) & (y <= hi)
     keep = used & inside
@@ -195,6 +226,7 @@ def _draw_points(ax, x, y, error, used, color, marker, size, label) -> None:
                 transform=ax.get_xaxis_transform(),
                 **{**hollow, "mfc": face},
             )
+    return bool(np.any((y < lo) | (y > hi)))
 
 
 def _key(label, color, marker, size, **kw) -> Line2D:
@@ -221,14 +253,14 @@ def _light_curve(ax, lc: LightCurve, size: float, model_key: bool = True) -> lis
     ax.set_ylim(_flux_limits(values, lc.used[:, None] & np.isfinite(values), model))
     if sign < 0:
         ax.invert_yaxis()
-    handles = []
+    handles, beyond = [], False
     for j in order:
         marker = st.PASSBAND_MARKERS[list(order).index(j)]
         if model is not None:
             curve = _x(lc.timebasis, grid), model[:, j]
             line = _draw_model(ax, *curve, gaps, colors[j])
             st.hover(line, f"{lc.passbands[j]}, model", curve)
-        _draw_points(
+        beyond |= _draw_points(
             ax,
             x,
             values[:, j],
@@ -247,6 +279,8 @@ def _light_curve(ax, lc: LightCurve, size: float, model_key: bool = True) -> lis
         )
     if not lc.used.all():
         handles.append(_key("Rejected transit", st.MUTED, "o", size, mfc=st.SURFACE))
+    if beyond:
+        handles.append(_key("Beyond the axis", st.MUTED, "v", size + 0.8))
     _dress_x(ax, lc.timebasis, limits)
     name = "Magnitude" if sign < 0 else "Relative flux" if unit == "relative" else f"Flux ({unit})"
     ax.set_ylabel(f"{name} + offset" if step else name)
@@ -270,7 +304,8 @@ def plot_light_curve(light_curve: LightCurve, ax=None, *, width: str = "double")
         title = (
             f"Synthetic light curve{'s' if n > 1 else ''} from {light_curve.used.sum()} transits"
         )
-        _finish(fig, ax, own, lambda: st.header(ax, title, handles))
+        bad = n > 1 and not light_curve.supported
+        _finish(fig, ax, own, lambda: st.header(ax, title, handles, bad))
     return fig
 
 
@@ -359,6 +394,8 @@ def plot_map(fit: RatioFit, ax=None, *, quantity: str = "total", width: str = "d
     ``quantity="total"`` shows all change. ``"colour"`` divides out the mean over wavelength at
     each time, which leaves only the change of colour. Ticks above mark observed transits.
     """
+    if quantity not in _MAP_TITLES:
+        raise ValueError(f"quantity must be {' or '.join(map(repr, _MAP_TITLES))}.")
     own, size = ax is None, _size(width)
     with st.style(size):
         fig, ax = _start(ax, width, 3.3)
@@ -412,6 +449,8 @@ def _include_zero(ax, always: bool = False) -> None:
 
 
 def _depth_title(spectra) -> str:
+    if any("gained" in s.unit for s in spectra):
+        return "Brightening against wavelength"
     eclipsing = any("eclipse" in s.label for s in spectra)
     return f"{'Light lost' if eclipsing else 'Fading'} against wavelength"
 
@@ -420,6 +459,9 @@ def _depth(ax, spectra, colors) -> list:
     factor, unit = st.scale_for(np.concatenate([s.value for s in spectra]), spectra[0].unit)
     handles = _spectra(ax, spectra, colors, factor)
     _include_zero(ax, always=not all(s.supported for s in spectra))
+    if any("gained" in s.unit for s in spectra):  # where a star was dark, there is no upper limit
+        highest = factor * max(np.nanmax(s.value) for s in spectra)
+        ax.set_ylim(top=min(ax.get_ylim()[1], 1.5 * highest))
     ax.set_ylabel(f"{_depth_title(spectra).split(' against')[0]} ({unit})")
     return handles
 
@@ -458,7 +500,7 @@ def _band_note(spectra) -> list:
 
 
 def _single_spectra_panel(spectra, ax, width, draw, title):
-    if not spectra:
+    if not len(spectra):
         raise ValueError("No spectra to plot.")
     own = ax is None
     with st.style(_size(width)):
@@ -472,30 +514,51 @@ def _single_spectra_panel(spectra, ax, width, draw, title):
 
 def plot_depth(spectra: list[Spectrum], ax=None, *, width: str = "double"):
     """Light lost against wavelength, one curve per eclipse or minimum, with 68% intervals."""
+    spectra = _listed(spectra)
     return _single_spectra_panel(spectra, ax, width, _depth, _depth_title(spectra))
 
 
 def plot_spectra(spectra: list[Spectrum], ax=None, *, width: str = "double"):
-    """Calibrated spectra at several phases or dates, with 68% intervals."""
-    return _single_spectra_panel(spectra, ax, width, _calibrated, "Calibrated spectra")
+    """Calibrated spectra at several phases or dates, with 68% intervals.
+
+    More than :data:`MANY` of them are drawn by :func:`plot_sequence`.
+    """
+    spectra = _listed(spectra)
+    if len(spectra) > MANY and all(s.coordinate is not None for s in spectra):
+        return plot_sequence(spectra, ax, width=width)
+    title = "Calibrated spectra"
+    if all(" minus " in s.label for s in spectra):
+        title = "Difference of two spectra" if len(spectra) == 1 else "Differences of spectra"
+    return _single_spectra_panel(spectra, ax, width, _calibrated, title)
+
+
+MANY = 4  # spectra that can be told apart by colour alone
+
+
+def _listed(spectra) -> list[Spectrum]:
+    return [spectra] if isinstance(spectra, Spectrum) else list(spectra)
 
 
 def plot_sequence(spectra: list[Spectrum], ax=None, *, width: str = "double"):
-    """Many calibrated spectra in time order, from light (early) to dark (late)."""
+    """Many calibrated spectra, coloured by date or by phase."""
     if len(spectra) < 2:
         raise ValueError("A sequence needs at least two spectra.")
     own = ax is None
     spectra = sorted(spectra, key=lambda s: s.coordinate)
-    dates = st.to_date([s.coordinate for s in spectra])
-    shade = Normalize(dates[0], dates[-1])
+    folded = all(s.label.startswith("Phase") for s in spectra)
+    dates = np.array([s.coordinate for s in spectra], float)
+    dates = dates if folded else st.to_date(dates)
+    shade = Normalize(0, 1) if folded else Normalize(dates[0], dates[-1])
+    colors = st.CYCLIC if folded else st.ORDERED
+    turn = np.floor(dates) if folded else 0.0  # every cycle has the same colours
     with st.style(_size(width)):
         fig, ax = _start(ax, width, 3.6)
         st.dress(ax)
         top = np.concatenate([s.value for s in spectra])
         factor, unit = st.scale_for(top, spectra[0].unit)
-        for s, date in zip(spectra, dates, strict=True):
+        for s, date in zip(spectra, dates - turn, strict=True):
             (line,) = ax.plot(
-                s.wavelength, s.value * factor, color=st.ORDERED(shade(date)), lw=1.0, alpha=0.9
+                s.wavelength, s.value * factor, color=colors(shade(date)), lw=1.0, alpha=0.9
             )
             st.hover(line, s.label)
         w = spectra[0].wavelength
@@ -503,13 +566,17 @@ def plot_sequence(spectra: list[Spectrum], ax=None, *, width: str = "double"):
         ax.set_ylim(min(0, np.nanpercentile(top, 0.5) * factor), None)
         ax.xaxis.set_major_locator(st.ticks(7))
         cax = fig.add_axes([0.9, 0.2, 0.02, 0.6]) if own else None
-        bar = fig.colorbar(ScalarMappable(shade, st.ORDERED), cax=cax, ax=None if own else ax)
+        bar = fig.colorbar(ScalarMappable(shade, colors), cax=cax, ax=None if own else ax)
         bar.outline.set_visible(False)
-        locator = AutoDateLocator(minticks=3, maxticks=7)
-        bar.ax.yaxis.set_major_locator(locator)
-        bar.ax.yaxis.set_major_formatter(DateFormatter("%b %Y"))
+        if folded:
+            bar.set_label("Phase", color=st.INK2)
+        else:
+            bar.ax.yaxis.set_major_locator(AutoDateLocator(minticks=3, maxticks=7))
+            bar.ax.yaxis.set_major_formatter(DateFormatter("%b %Y"))
         bar.ax.tick_params(length=0)
-        _finish(fig, ax, own, lambda: st.header(ax, "Calibrated spectra through time"), right=0.95)
+        title = f"Calibrated spectra through {'the cycle' if folded else 'time'}"
+        bad = not all(s.supported for s in spectra)
+        _finish(fig, ax, own, lambda: st.header(ax, title, unsupported=bad), right=0.95)
         if own:
             box = ax.get_position()
             inch = 1 / fig.get_figwidth()
@@ -568,7 +635,10 @@ def plot_periodogram(periodogram: Periodogram):
                 zoom.remove()
                 continue
             zoom.plot(p.frequency[near], y[near], color=color, lw=1.1)
-            zoom.set(xlim=(centre - 60 * step, centre + 60 * step), ylim=ax.get_ylim())
+            zoom.set(
+                xlim=(max(centre - 60 * step, 0), centre + 60 * step),
+                ylim=ax.get_ylim(),
+            )
             zoom.tick_params(labelleft=False)
             zoom.xaxis.set_major_locator(st.ticks(2))
             zoom.ticklabel_format(axis="x", useOffset=False)
@@ -591,18 +661,24 @@ def plot_periodogram(periodogram: Periodogram):
             va="top",
             size=7.5,
             color=st.INK2,
-            linespacing=1.5,
+            linespacing=1.3,
         )
     return fig
 
 
 def _aliases(ax, p: Periodogram) -> None:
+    """Number the other frequencies to check, away from the marker of the best one."""
     lo, hi = ax.get_xlim()
-    for i, (frequency, _) in enumerate(p.aliases[:5]):
+    room, taken = 0.018 * (hi - lo), [p.best_frequency]
+    for i, (frequency, _) in enumerate(p.aliases[:N_ALIASES]):
         if lo <= frequency <= hi:
+            at = frequency
+            while any(abs(at - t) < room for t in taken):
+                at += 0.2 * room if frequency >= p.best_frequency else -0.2 * room
+            taken.append(at)
             ax.annotate(
                 str(i + 1),
-                (frequency, 0.93),
+                (at, 0.93),
                 xycoords=("data", "axes fraction"),
                 ha="center",
                 size=7,
@@ -610,11 +686,19 @@ def _aliases(ax, p: Periodogram) -> None:
             )
 
 
+N_ALIASES = 5
+
+
 def _alias_lines(p: Periodogram) -> list[str]:
-    lines = ["▼ best frequency"]
-    for i, (frequency, why) in enumerate(p.aliases[:5]):
-        lines += st.wrap(f"{i + 1}  {_period_text(frequency)}: {why}", 1.5, 7.5)
-    return lines[:9]
+    lines = ["▼  best frequency"]
+    if p.trend:
+        lines += st.wrap("Less than two cycles seen. It may be a trend, not a period.", 1.5, 7.5)
+    for i, (frequency, why) in enumerate(p.aliases[:N_ALIASES]):
+        short = why.split(":")[0].split(", ")[0]
+        likely = ", probably true" if "probably the true one" in why else ""
+        first, *rest = st.wrap(f"{i + 1}  {_period_text(frequency)}: {short}{likely}", 1.5, 7.5)
+        lines += [first, *(f"    {line}" for line in rest)]
+    return lines
 
 
 # --------------------------------------------------------------------------------- verdict
@@ -661,6 +745,7 @@ def plot_verdict(verdict: Verdict, ax=None, *, width: str = "double"):
         handles = _verdict(ax, verdict)
         if width == "single":
             ax.set_xlabel("Held-out gain per sample")
+            ax.xaxis.set_major_locator(st.ticks(4))
         _finish(
             fig,
             ax,
@@ -676,38 +761,39 @@ def plot_verdict(verdict: Verdict, ax=None, *, width: str = "double"):
 def plot_quality(report: QualityReport):
     """Quality sheet: brightness scales, residuals, misfit by detector row, and rejections."""
     table, bands = report.table, [b for b in ("bp", "rp") if b in report.residuals]
+    lines = [line for note in report.warnings for line in textwrap.wrap(note, 110)]
+    low = 0.13 * max(len(lines) - 1, 0)  # inches, room for the notes below the panels
     with st.style():
-        fig = plt.figure(figsize=(7.2, 8.3))
+        fig = plt.figure(figsize=(7.2, 8.3 + low))
         ax = fig.add_axes([0.1, 0.1, 0.1, 0.1])
-        _place(ax, 0.68, 6.35, 6.38, 1.35)
+        _place(ax, 0.68, 6.35 + low, 6.38, 1.35)
         st.dress(ax)
         st.header(ax, "Brightness scale of each transit", _quality_scales(ax, table))
         for i, band in enumerate(bands):
             ax = fig.add_axes([0.1, 0.1, 0.1, 0.1])
-            _place(ax, 0.68 + 3.03 * i, 3.6, 2.7, 1.85)
+            _place(ax, 0.68 + 3.03 * i, 3.6 + low, 2.7, 1.85)
             st.dress(ax, grid=None)
             mesh = _quality_residuals(ax, report, band)
             st.header(ax, f"{band.upper()} residuals, transits in time order")
             ax.set_ylabel("Transit" if i == 0 else "")
         cax = fig.add_axes([0.1, 0.1, 0.1, 0.1])
-        _place(cax, 6.5, 3.6, 0.1, 1.85)
+        _place(cax, 6.5, 3.6 + low, 0.1, 1.85)
         bar = fig.colorbar(mesh, cax=cax, extend="both", ticks=[-5, 0, 5])
         bar.outline.set_visible(False)
         bar.set_label("Residual (σ)", color=st.INK2)
         bar.ax.tick_params(color=st.AXIS, labelcolor=st.INK2, labelfontfamily=list(st.fonts()))
         ax = fig.add_axes([0.1, 0.1, 0.1, 0.1])
-        _place(ax, 0.68, 0.72, 2.7, 1.55)
+        _place(ax, 0.68, 0.72 + low, 2.7, 1.55)
         st.dress(ax)
         st.header(ax, "Misfit by detector row", _quality_rows(ax, table))
         ax = fig.add_axes([0.1, 0.1, 0.1, 0.1])
-        _place(ax, 3.95, 0.72, 3.05, 1.55)
+        _place(ax, 3.95, 0.72 + low, 3.05, 1.55)
         st.dress(ax, grid=None)
         _quality_reasons(ax, table)
         st.header(ax, "Transits rejected")
         _credit(fig)
-        if report.warnings:
-            text = textwrap.shorten("Note: " + " ".join(report.warnings), 110, placeholder=" ...")
-            fig.text(0.68 / 7.2, 0.07 / 8.3, text, size=6.5, color=st.INK2, va="bottom")
+        where = (0.68 / 7.2, 0.07 / (8.3 + low))
+        fig.text(*where, "\n".join(lines), size=6.5, color=st.INK2, va="bottom", linespacing=1.4)
     return fig
 
 
@@ -812,7 +898,7 @@ def _quality_reasons(ax, table) -> None:
     for at, (reason, n) in zip(y, counts.items(), strict=True):
         lines = st.wrap(reason, 3.0, 8.5)
         text = lines[0] + (" ..." if len(lines) > 1 else "")
-        ax.annotate(text, (0, at), (0, 5), textcoords="offset points", color=st.INK2)
+        ax.annotate(text, (0, at), (0, 7), textcoords="offset points", color=st.INK2)
         ax.annotate(str(n), (n, at), (4, 0), textcoords="offset points", va="center")
 
 
@@ -841,8 +927,8 @@ def _facts(info: dict, fit: RatioFit) -> str:
     ):
         if known(key):
             parts.append(text.format(info[key]))
-    v = fit.verdict
-    parts.append(f"{int(fit.used.sum())} of {len(fit.used)} transits used, in {v.n_visits} visits")
+    visits = len(np.unique(visit_labels(fit.time[fit.used])))
+    parts.append(f"{int(fit.used.sum())} of {len(fit.used)} transits used, in {visits} visits")
     return "  ·  ".join(parts)
 
 
@@ -850,12 +936,15 @@ def _headline(depth: list[Spectrum], verdict: Verdict) -> str:
     """What the depth spectrum shows, in one sentence."""
     if not verdict.supported:
         return st.UNSUPPORTED
-    if not depth or depth[0].unit != "fraction":
+    if not depth or not depth[0].unit.startswith("fraction"):
         return "The spectrum changes colour"
     s = max(depth, key=lambda s: np.nanmax(np.abs(s.value)))
     blue, red = (100 * np.interp(w, s.wavelength, s.value) for w in (450, 900))
+    if "gained" in s.unit and max(blue, red) >= 100:
+        blue, red = (f"{1 + x / 100:.2g} times" for x in (blue, red))
+        return f"{st.minus(s.label)}: {blue} as bright at 450 nm, {red} at 900 nm"
     if "eclipse" not in s.label:
-        change = "fainter" if blue + red >= 0 else "brighter"
+        change = "fainter" if (blue + red >= 0) != ("gained" in s.unit) else "brighter"
         return (
             f"{st.minus(s.label)}: {abs(blue):.0f}% {change} at 450 nm, {abs(red):.0f}% at 900 nm"
         )
@@ -932,7 +1021,8 @@ def _page_header(fig, info, fit, depth, width, title_size=15.0) -> float:
         (s, title_size, "bold", st.INK)
         for s in st.wrap(_headline(depth, v), width, title_size, "bold")
     ]
-    facts = f"Gaia DR4 {info.get('source_id') or fit.source_id}  ·  {_facts(info, fit)}"
+    names = [info.get("name"), f"Gaia DR4 {info.get('source_id') or fit.source_id}"]
+    facts = "  ·  ".join([*filter(None, names), _facts(info, fit)])
     lines += [(s, 9.5, "normal", st.INK2) for s in st.wrap(facts, width, 9.5)]
     for i, (text, size, weight, color) in enumerate(lines):
         y += size * 1.25 / 72 if i else size / 72
@@ -987,7 +1077,9 @@ def dashboard(
 
         handles = _light_curve(a, light_curve, 4.4)
         _mark_states(a, [*depth, *spectra], [*depth_colors, *spectrum_colors], basis)
-        handles.append(_key("Shown in d and e", st.MUTED, "^", 6))
+        if depth or spectra:
+            shown = " and ".join(k for k, there in (("d", spectra), ("e", depth)) if there)
+            handles.append(_key(f"Shown in {shown}", st.MUTED, "^", 6))
         headers = {"a": ("a   Synthetic light curves", handles, False, 0)}
         limits = None if basis.periodic else a.get_xlim()
         for k, quantity in (("b", "total"), ("c", "colour")):
@@ -1027,6 +1119,7 @@ __all__ = [
     "plot_map",
     "plot_periodogram",
     "plot_quality",
+    "plot_sequence",
     "plot_spectra",
     "plot_verdict",
 ]

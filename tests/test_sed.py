@@ -2,7 +2,6 @@
 
 import copy
 from dataclasses import replace
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -10,6 +9,7 @@ import pandas as pd
 import pytest
 
 import varixp as vx
+from varixp.samples import FOLDER
 from varixp.sed import (
     AtmosphereGrid,
     CoefficientData,
@@ -19,19 +19,26 @@ from varixp.sed import (
     fit_star,
 )
 from varixp.sed.atmospheres import OPTICAL
-from varixp.sed.fit import PARSEC, R_SUN, StarModel
+from varixp.sed.fit import NO_RADIUS, PARSEC, R_SUN, StarModel, sample, with_limits
 from varixp.sed.infrared import ZERO_FLUX, filter_matrix
 from varixp.sed.response import response
 
-DATA = Path(__file__).parent / "data"
 PARALLAX = (5.0, 0.02)  # mas, 200 pc
 TRUTH = np.array([np.log(6000), 4.4, 0.0, 0.4, np.log(1.1 * R_SUN / (200 * PARSEC)), np.log(200)])
 
 
 @pytest.fixture(scope="module")
 def grid():
+    return black_bodies(np.arange(3500.0, 12001, 250))
+
+
+@pytest.fixture(scope="module")
+def hot_grid():
+    return black_bodies(np.geomspace(3500, 50000, 45))
+
+
+def black_bodies(teff):
     w = np.r_[OPTICAL, np.arange(1210.0, 6000, 20)]
-    teff = np.arange(3500.0, 12001, 250)
     logg, z = np.array([2.0, 3.0, 4.0, 5.0]), np.array([-1.0, 0.0, 0.5])
     x = 1.4388e7 / w  # nm K
     flux = np.log(3.7418e29 / w**5 / np.expm1(x / teff[:, None])) - np.log(1e9) - 9 * np.log(10)
@@ -82,6 +89,23 @@ def test_response_and_calibration_are_inverse():
     assert 1e-4 < spread[0] / np.abs(response().matrix @ flux)[0] < 1e-2
 
 
+def test_a_damaged_response_is_made_again(tmp_path, monkeypatch):
+    from varixp.sed import response as module
+
+    def build(path):
+        with path.open("wb") as file:
+            np.savez(file, matrix=np.eye(2), modes=np.zeros((1, 2, 2), np.float32))
+
+    monkeypatch.setenv("VARIXP_CACHE", str(tmp_path))
+    monkeypatch.setattr(module, "_build", build)
+    read = module.response.__wrapped__  # without the copy in memory
+    assert read().matrix.shape == (2, 2)
+    path = next(tmp_path.rglob("*.npz"))
+    path.write_bytes(path.read_bytes()[:100])
+    with pytest.warns(UserWarning, match="damaged"):
+        assert read().matrix.shape == (2, 2)
+
+
 def test_filters_average_a_spectrum():
     w = np.arange(1000.0, 6000, 5)
     matrix = filter_matrix(tuple(ZERO_FLUX), w)
@@ -93,7 +117,7 @@ def test_filters_average_a_spectrum():
     assert some.flux[0] == pytest.approx(ZERO_FLUX["J"] * 1e-4)
 
 
-def test_star_is_recovered(grid):
+def test_star_is_recovered(grid, tmp_path):
     data, model = observed(grid)
     bands = model.flux(TRUTH)[0][-len(ZERO_FLUX) :]
     magnitudes = {
@@ -112,6 +136,10 @@ def test_star_is_recovered(grid):
     assert not star.warnings
     figure = vx.plot.plot_parameters(star, {"teff": 6050, "a0": 0.5})
     plt.close(figure)
+    report = vx.sample().fit().report(tmp_path / "a.html", animation=False, parameters=star)
+    page = report.read_text("utf-8")
+    assert "Temperature, radius and luminosity</h2>" in page  # the figure
+    assert "Temperature, radius and luminosity</summary>" in page  # the table
 
 
 def test_radius_needs_a_parallax(grid):
@@ -119,6 +147,7 @@ def test_radius_needs_a_parallax(grid):
     star = fit_star(data, (0.1, 0.1), grid=grid, n_steps=60)
     assert "radius" not in star.summary
     assert "luminosity" not in star.summary
+    assert NO_RADIUS in str(star)
     assert star["angular_radius"] == pytest.approx(np.exp(TRUTH[4]), rel=0.1)
 
 
@@ -155,11 +184,16 @@ def test_dust_map_is_used_in_the_fit(grid):
 
 
 def test_ambiguous_temperature_is_reported(grid):
-    """A noisy spectrum far away, where much dust is possible."""
-    data, _ = observed(grid, noise=0.05)
+    """A very noisy spectrum far away, where much dust is possible."""
+    data, _ = observed(grid, noise=0.1, seed=2)
     far = (0.3, 0.01)
     star = fit_star(data, far, grid=grid, n_steps=200)
-    assert any("very different temperatures" in w for w in star.warnings)
+    said = next(w for w in star.warnings if "very different temperatures" in w)
+    assert said.endswith("Give `extinction`, or let VariXP use its dust map.")
+    vague = MapExtinction(0.4, 3.0, False)
+    star = fit_star(data, far, extinction=vague, grid=grid, n_steps=200)
+    said = next(w for w in star.warnings if "very different temperatures" in w)
+    assert said.endswith("Give `extinction`.")  # it has used the map
     for dust in ((0.4, 0.02), MapExtinction(0.4, 0.05, False)):
         star = fit_star(data, far, extinction=dust, grid=grid, n_steps=200)
         assert not any("very different temperatures" in w for w in star.warnings)
@@ -175,8 +209,8 @@ def test_star_outside_the_grid_is_reported(grid):
 
 def test_pulsation_is_recovered(grid):
     """A pulsating model star, with the noise, sampling and instrument of a real quiet star."""
-    options = {"calibration": DATA / "calibration_mini.h5", "use_archive": False}
-    epochs = vx.io.read_epochs(DATA / "quiet.parquet")
+    options = {"calibration": FOLDER / "calibration.h5", "use_archive": False}
+    epochs = vx.io.read_epochs(FOLDER / "quiet_star_spectra.parquet")
     source, period = vx.Source(epochs, **options), 0.7313
     steady = source.steady
     real = CoefficientData.from_steady(steady)
@@ -229,11 +263,18 @@ def test_infrared_measurements_are_filtered(monkeypatch, tmp_path):
     monkeypatch.setenv("VARIXP_CACHE", str(tmp_path))
 
     def tap(query):
+        if "dr3_neighbourhood" in query:
+            return pd.DataFrame({"dr3_source_id": [1], "angular_distance": [5.0]})
         if "tmass" in query:
             row = {"j_m": 10.0, "j_msigcom": 0.02, "h_m": 9.8, "h_msigcom": np.nan}
             return pd.DataFrame([{**row, "ks_m": 9.7, "ks_msigcom": 0.02, "ph_qual": "AAU",
                                   "cc_flags": 0}])  # fmt: skip
-        row = {"w1mpro": 9.6, "w1mpro_error": 0.02, "w2mpro": 9.6, "w2mpro_error": 0.02}
+        row = {
+            "w1mpro": 9.6,
+            "w1mpro_error": 0.02,
+            "w2mpro": 9.6,
+            "w2mpro_error": 0.02,
+        }
         return pd.DataFrame([{**row, "ph_qual": "AAUU", "cc_flags": "0h00"}])
 
     monkeypatch.setattr(vx.io.archive, "tap", tap)
@@ -242,8 +283,147 @@ def test_infrared_measurements_are_filtered(monkeypatch, tmp_path):
 
 @pytest.mark.network
 def test_real_star_agrees_with_esa():
-    star = vx.Source(vx.io.read_epochs(DATA / "quiet.parquet"))
+    star = vx.Source(vx.io.read_epochs(FOLDER / "quiet_star_spectra.parquet"))
     mine, esa = star.parameters(), star.esa_parameters
     assert mine["teff"] == pytest.approx(esa["teff"], rel=0.04)
     assert mine["a0"] == pytest.approx(esa["a0"], abs=0.2)
     assert mine["radius"] == pytest.approx(esa["radius"], rel=0.12)
+
+
+# ------------------------------------------------------------------- hot stars and rival solutions
+
+
+def infrared_of(model, p):
+    bands = model.flux(p)[0][-len(ZERO_FLUX) :]
+    pairs = zip(ZERO_FLUX.items(), bands, strict=True)
+    return InfraredData.from_magnitudes({n: (-2.5 * np.log10(f / z), 0.02) for (n, z), f in pairs})
+
+
+@pytest.mark.parametrize(("teff", "a0"), [(12000, 8.0), (20000, 6.0), (30000, 6.0)])
+def test_hot_stars_behind_much_dust_are_found(hot_grid, teff, a0):
+    """Every start once had little dust, and such stars came out at 6000 to 7000 K."""
+    size = np.log(4 * R_SUN / (200 * PARSEC))
+    truth = np.array([np.log(teff), 4.2, 0.0, a0, size, np.log(200)])
+    data, model = observed(hot_grid, truth, 1e-3)
+    fit = StarModel(data, PARALLAX, infrared_of(model, truth), grid=hot_grid)
+    best = fit.optimise()[0]
+    assert fit._score(best) < fit._score(truth) + 1
+    assert best[3] == pytest.approx(a0, abs=0.5)
+
+
+def test_gravity_below_the_models_does_not_stop_the_fit(hot_grid):
+    """The lowest gravity rises in steps with temperature. A fit once stopped at such a step."""
+    lowest = np.interp(hot_grid.teff, [9000, 26000, 40000], [2.0, 3.0, 4.0])
+    log_flux = hot_grid.log_flux.astype(float).copy()
+    log_flux[lowest[:, None] > hot_grid.logg] = np.nan
+    steps = AtmosphereGrid.from_models(
+        hot_grid.wavelength, hot_grid.teff, hot_grid.logg, hot_grid.metallicity, log_flux
+    )
+    truth = TRUTH.copy()
+    truth[[0, 1, 4]] = np.log(38000), 2.6, np.log(20 * R_SUN / (200 * PARSEC))
+    data, model = observed(steps, truth, 1e-3)
+    star = fit_star(data, PARALLAX, infrared_of(model, truth), grid=steps, n_steps=300)
+    assert star["teff"] == pytest.approx(38000, rel=0.1)
+    assert any("low gravity" in w for w in star.warnings)
+
+
+@pytest.mark.parametrize("share", [0.001, 0.05, 0.3])
+def test_walkers_share_out_rival_solutions_by_their_probability(share):
+    """Two solutions once got half of the walkers each, however unlikely one of them was."""
+    size, away = np.array([1.0, 0.5, 2.0, 1.0, 1.0]), np.array([12.0, 3, 0, 0, 0])
+
+    def log_probability(p):
+        one = -0.5 * np.sum((p / size) ** 2, axis=1) + np.log(1 - share)
+        two = -0.5 * np.sum(((p - away) / size) ** 2, axis=1) + np.log(share)
+        return np.logaddexp(one, two)
+
+    rng = np.random.default_rng(1)
+    chain = sample(log_probability, [np.zeros(5), away], 0.1, 3000, rng)[1000:]
+    assert np.mean(chain[..., 0] > 6) == pytest.approx(share, rel=0.25, abs=0.001)
+    mine = chain[chain[..., 0] < 6]
+    np.testing.assert_allclose(mine.std(axis=0), size, rtol=0.08)
+
+
+def test_cycle_that_leaves_the_models_says_so(grid):
+    """One phase below the coolest model once turned every number into nan."""
+    truth = TRUTH.copy()
+    truth[0] = np.log(3620)
+    data, _ = observed(grid, truth)
+    star = fit_star(data, PARALLAX, grid=grid, n_steps=200)
+    model = StarModel(data, PARALLAX, grid=grid)
+    w = vx.sed.cycle.WAVELENGTH
+    recorded = vx.products.spectra.calibrated_bases(w).T @ model.operator[:106]
+    states = np.repeat(truth[None, :], 5, axis=0)
+    states[:, 0] += np.log([1.0, 1.1, 1.05, 0.98, 0.967])
+    light = np.log(model.flux(states) @ recorded.T)
+    cooler = np.repeat((light - light[0] - 0.05 * np.arange(5)[:, None])[None], 8, axis=0)
+    ln_teff, ln_size, low, high = vx.sed.cycle._follow(
+        model, np.repeat(truth[None], 8, axis=0), cooler, w, np.full(len(w), 0.003)
+    )
+    assert np.isfinite(ln_teff).all()
+    assert np.isfinite(ln_size).all()
+    np.testing.assert_allclose(np.exp(ln_teff[0, :3]), np.exp(states[:3, 0]), rtol=0.01)
+    assert not high.any()
+    assert star["teff"] < 3800
+    far = np.repeat((light - light[0])[None], 8, axis=0)
+    far[:, 4] += 3 * (light[4] - light[0])
+    *_, low, _ = vx.sed.cycle._follow(
+        model, np.repeat(truth[None], 8, axis=0), far, w, np.full(len(w), 0.003)
+    )
+    assert low.tolist() == [False, False, False, False, True]
+
+
+# ------------------------------------------------------------------------------------ bad input
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"extinction": (0.3, 0)}, "extinction .* error above zero"),
+        ({"extinction": 0.3}, "extinction must be \\(value, error\\)"),
+        ({"extinction": (-1, 0.1)}, "extinction must lie between 0 and 30"),
+        ({"metallicity": (0, 0)}, "metallicity .* error above zero"),
+        ({"metallicity": (-3, 0.1)}, "metallicity must lie between -1 and 0.5"),
+        ({"parallax": (2.0, 0)}, "parallax .* error above zero"),
+        ({"parallax": 2.0}, "parallax must be \\(value, error\\)"),
+        ({"parallax": (np.nan, 0.1)}, "parallax"),
+    ],
+)
+def test_impossible_measurements_are_refused(grid, options, message):
+    data, _ = observed(grid)
+    with pytest.raises(ValueError, match=message):
+        fit_star(data, grid=grid, n_steps=10, **options)
+
+
+def test_infrared_names_and_pairs_are_checked(grid):
+    assert InfraredData.from_magnitudes({"K": (9.0, 0.02)}).names == ("Ks",)
+    with pytest.raises(ValueError, match=r"no filter 'W5'.*J, H, Ks, W1, W2"):
+        InfraredData.from_magnitudes({"W5": (9.0, 0.02)})
+    with pytest.raises(ValueError, match=r"infrared\['J'\] must be \(magnitude, error\)"):
+        InfraredData.from_magnitudes({"J": 9.0})
+
+
+def test_models_may_end_in_the_optical(grid):
+    n = len(OPTICAL)
+    short = AtmosphereGrid.from_models(
+        OPTICAL, grid.teff, grid.logg, grid.metallicity, grid.log_flux[..., :n]
+    )
+    data, model = observed(grid)
+    star = fit_star(data, PARALLAX, grid=short, n_steps=100)
+    assert star["teff"] == pytest.approx(6000, rel=0.03)
+    with pytest.raises(ValueError, match="models end at 1200 nm"):
+        fit_star(data, PARALLAX, infrared_of(model, TRUTH), grid=short)
+    with pytest.raises(ValueError, match="at least 4 temperatures"):
+        AtmosphereGrid.from_models(
+            OPTICAL, grid.teff, grid.logg, [0.0], grid.log_flux[:, :, :1, :n]
+        )
+    with pytest.raises(ValueError, match="must start with"):
+        AtmosphereGrid.from_models(
+            OPTICAL[1:], grid.teff, grid.logg, grid.metallicity, grid.log_flux[..., 1:n]
+        )
+
+
+def test_large_errors_are_printed_with_fewer_decimals():
+    assert with_limits((25738.261, 21620.0, 30886.0), 3) == "25738 +5148 -4118"
+    assert with_limits((1.1, 1.08, 1.13), 3) == "1.100 +0.030 -0.020"
+    assert with_limits((12.3, 11.9, 12.8), 3) == "12.30 +0.50 -0.40"

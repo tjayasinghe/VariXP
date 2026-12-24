@@ -12,10 +12,12 @@ from gaiaxpy.input_reader import input_correction
 
 from ..core import (
     BANDS,
+    TIME_ORIGIN_JD,
     WAVELENGTH_RANGE,
     RatioFit,
     Spectrum,
     SteadySpectrum,
+    gaia_days,
 )
 from ..dispersion import RELEASE, known_release, times_smooth
 
@@ -63,10 +65,13 @@ def calibrated_bases(wavelength, limits=XP_COVERAGE) -> np.ndarray:
     lo, hi = limits
     if w.size == 0 or not np.all((w >= lo) & (w <= hi)):
         raise ValueError(f"wavelengths must lie within the XP coverage, {lo:g} to {hi:g} nm")
-    order = np.argsort(w)
-    out = np.empty((sum(_N_COEFFICIENTS.values()), len(w)))
-    out[:, order] = _calibrated_bases(tuple(w[order].tolist()))
-    return out
+    grid, place = np.unique(w, return_inverse=True)
+    if len(grid) == 1:  # gaiaxpy.calibrate needs two
+        grid = np.append(grid, grid + 1 if grid[0] < hi else grid - 1)
+        order = np.argsort(grid)
+        place = np.full(len(w), order.argmin())
+        grid = grid[order]
+    return _calibrated_bases(tuple(grid.tolist()))[:, place]
 
 
 @lru_cache(maxsize=1)
@@ -80,6 +85,11 @@ def correct_coefficients(band: str, coefficients: np.ndarray) -> np.ndarray:
     It matters for faint stars: 0.9% below 450 nm at G = 15.5, and under 0.2% elsewhere.
     """
     return input_correction.correct_coefficients(coefficients, _corrections()[band], band)
+
+
+def calibrated_coefficients(steady: SteadySpectrum) -> np.ndarray:
+    """All 106 coefficients of a steady spectrum, BP then RP, as GaiaXPy expects them."""
+    return np.concatenate([correct_coefficients(b, steady.official(b)[0]) for b in BANDS])
 
 
 def mean_coefficients(table: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -177,11 +187,21 @@ def _interval(value: np.ndarray, draws: np.ndarray, error: np.ndarray):
 def _resolve_time(fit: RatioFit, time, phase) -> float:
     if (time is None) == (phase is None):
         raise ValueError("give either time or phase")
+    basis = fit.timebasis
     if phase is None:
+        gaia_days(time)
+        ends = np.r_[basis.grid(2), fit.time]
+        if not basis.periodic and not ends.min() - 1 <= time <= ends.max() + 1:
+            raise ValueError(
+                f"Day {time:g} is outside the data, which run from day {ends.min():.1f} to "
+                f"{ends.max():.1f}. Days count from BJD {TIME_ORIGIN_JD}."
+            )
         return float(time)
-    if not fit.timebasis.periodic:
+    if not basis.periodic:
         raise ValueError("this fit is not periodic, so give a time instead of a phase")
-    return float(fit.timebasis.time_of(phase))
+    if not np.isfinite(phase):
+        raise ValueError("The phase must be a number.")
+    return float(basis.time_of(phase))
 
 
 def spectrum_at(fit: RatioFit, time=None, phase=None, wavelength=None) -> Spectrum:

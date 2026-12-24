@@ -14,6 +14,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from . import schema
+from .schema import source_number
 
 
 def read_epochs(path: str | Path, source_ids: Iterable[int] | int | None = None) -> pd.DataFrame:
@@ -32,10 +33,12 @@ def read_epochs(path: str | Path, source_ids: Iterable[int] | int | None = None)
             'or use "archive" or "bulk" to download one.'
         )
     if source_ids is not None:
-        source_ids = [int(s) for s in np.atleast_1d(np.asarray(source_ids, dtype=object))]
+        source_ids = [source_number(s) for s in np.atleast_1d(np.asarray(source_ids, object))]
     try:
         raw = read_table(path, source_ids)
         frame = schema.normalise(raw, schema.provenance("local", str(path.resolve())))
+    except (zipfile.BadZipFile, EOFError) as error:
+        raise ValueError(f"{path} is damaged or incomplete. Download it again.") from error
     except (ValueError, OSError) as error:
         raise ValueError(f"Could not read {path}. {error}") from error
     absent = sorted(set(source_ids or []) - set(frame["source_id"]))
@@ -67,16 +70,34 @@ def read_table(
 
 
 def _read_zip(stream, source_ids, required) -> pd.DataFrame:
+    frames, problems = [], {}
     with zipfile.ZipFile(stream) as archive:
-        names = [n for n in archive.namelist() if not n.endswith("/")]
-        frames = [read_table(archive.read(n), source_ids, required) for n in names]
-    frames = [f for f in frames if required in f]
+        names = [n for n in archive.namelist() if not _is_clutter(n)]
+        for name in names:
+            try:
+                frame = read_table(archive.read(name), source_ids, required)
+            except (ValueError, OSError, EOFError) as error:  # a picture or an empty product
+                problems[name] = str(error)
+            else:
+                frames += [frame] if required in frame else []
     if not frames:
         raise ValueError(
             f"No table in the zip has a {required} column. "
             f"It contains: {', '.join(names[:5]) or 'nothing'}."
+            + "".join(f" {name} is not readable: {why}" for name, why in [*problems.items()][:2])
         )
+    broken = [n for n in problems if n.lower().endswith(TABLES)]
+    if broken:
+        raise ValueError(f"{broken[0]} in the zip is not readable: {problems[broken[0]]}")
     return pd.concat(frames, ignore_index=True)
+
+
+TABLES = (".csv", ".parquet", ".fits", ".ecsv", ".vot", ".xml", ".gz")
+
+
+def _is_clutter(name: str) -> bool:
+    """Folders, and the hidden files that a Mac adds."""
+    return name.endswith("/") or name.startswith("__MACOSX/") or Path(name).name.startswith(".")
 
 
 def _reader(head: bytes):

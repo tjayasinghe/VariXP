@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path
 
 import matplotlib as mpl
 import matplotlib.dates as mdates
 import numpy as np
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap
 from matplotlib.font_manager import FontProperties, fontManager
+from matplotlib.text import Text
 from matplotlib.textpath import TextPath
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import ScaledTranslation
@@ -36,6 +37,21 @@ PASSBAND_MARKERS = ("o", "s", "D", "o", "s", "D")
 BAND_COLORS = {"bp": BLUE, "rp": ORANGE}
 STATE_COLORS = (INK, VIOLET, MAGENTA, GREEN)
 
+# Many spectra in order of date: light to dark on white, and dark to light in dark mode.
+SEQUENCE = (
+    "#6eadfe", "#5fa1f4", "#5496e8", "#498adb", "#3d7ecf", "#3273c2",
+    "#2668b6", "#195daa", "#08519e", "#04478d", "#013d7c", "#033469",
+)  # fmt: skip
+_SEQUENCE_DARK = (
+    "#2e64a6", "#396fb2", "#447abd", "#4e85c9", "#5990d5", "#649be2",
+    "#6fa7ee", "#7ab2fa", "#8dbefd", "#a1cafd", "#b6d5fd", "#cbe0fc",
+)  # fmt: skip
+# Through a cycle, which ends where it began. Hues of equal lightness, clear on white and on black.
+CYCLE = (
+    "#4087de", "#7f76dc", "#a867c3", "#c35c9b", "#d05a69", "#cd632d",
+    "#b37903", "#928a07", "#5c9932", "#029e72", "#06999a", "#0e94ba",
+)  # fmt: skip
+
 DARK = {
     SURFACE: "#191919",
     INK: "#efefef",
@@ -53,12 +69,15 @@ DARK = {
     GREEN: "#0aac23",
     VIOLET: "#9887ef",
     RED: "#eb6263",
+    **dict(zip(SEQUENCE, _SEQUENCE_DARK, strict=True)),
 }
 
 BLUES = ("#efefef", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e")
 REDS = ("#efefef", "#fbd3d0", "#f6aba8", "#f08482", "#ec4647", "#c93233", "#a02324", "#761516")
 DIVERGING = LinearSegmentedColormap.from_list("varixp_diverging", (*BLUES[:0:-1], *REDS))
-ORDERED = LinearSegmentedColormap.from_list("varixp_ordered", BLUES[3:])
+ORDERED = ListedColormap(SEQUENCE, "varixp_ordered")
+ORDERED_DARK = ListedColormap(_SEQUENCE_DARK, "varixp_ordered_dark")
+CYCLIC = ListedColormap(CYCLE, "varixp_cyclic")
 
 CREDIT = "Data: ESA/Gaia/DPAC"
 UNSUPPORTED = "Colour change not supported by the data"
@@ -125,6 +144,8 @@ def dress(ax, grid: str | None = "y") -> None:
         top=False,
         right=False,
     )
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.label.set(color=INK2, fontfamily=list(fonts()), fontsize=size)
     ax.spines[["top", "right"]].set_visible(False)
     ax.spines[["left", "bottom"]].set(color=AXIS, linewidth=0.8)
     ax.set_axisbelow(True)
@@ -160,7 +181,7 @@ def pretty_unit(unit: str) -> str:
 
 def scale_for(values, unit: str) -> tuple[float, str]:
     """Factor and axis unit that give readable tick labels."""
-    if unit == "fraction":
+    if unit.startswith("fraction"):
         return 100.0, "%"
     top = np.nanmax(np.abs(values)) if np.isfinite(values).any() else 0
     if unit == "relative" or top == 0 or 1e-2 <= top < 1e4:
@@ -274,7 +295,7 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
             labelspacing=0.3,
         )
         drawn.append(legend)
-        y += rows * 1.3 * size + 6
+        y += max(rows * 1.3 * size, _height(legend)) + 6
     if unsupported:
         lines = wrap(UNSUPPORTED, width - 0.1, size, "bold")
         label = ax.annotate(
@@ -292,7 +313,7 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
         )
         label.set_gid("unsupported")
         drawn.append(label)
-        y += len(lines) * 1.35 * size + 8
+        y += max(len(lines) * 1.35 * size, _height(label)) + 8
     lines = wrap(title, width, size + 1, "bold")
     heading = ax.annotate(
         "\n".join(lines),
@@ -306,7 +327,12 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
         annotation_clip=False,
     )
     drawn.append(heading)
-    return (y + len(lines) * 1.35 * (size + 1)) / 72
+    return (y + max(len(lines) * 1.35 * (size + 1), _height(heading))) / 72
+
+
+def _height(artist) -> float:
+    """Height in points as drawn. Some fonts, such as Helvetica Neue, have tall lines."""
+    return 72 * artist.get_window_extent().height / artist.get_figure(root=True).dpi
 
 
 def hover(artist, label: str, data=None) -> None:
@@ -315,10 +341,67 @@ def hover(artist, label: str, data=None) -> None:
     artist._varixp_data = data
 
 
-def save(fig, path) -> Path:
-    """Write the figure in the format of the suffix: vector PDF or SVG, or PNG at 300 dpi."""
+def save(fig, path, dark: bool = False) -> Path:
+    """Write the figure in the format of the suffix: vector PDF or SVG, or PNG at 300 dpi.
+
+    ``dark=True`` writes it in light colours on a dark page, for example for slides. Without a
+    suffix it is a PNG.
+    """
     path = Path(path)
+    path = path if path.suffix else path.with_suffix(".png")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with style():
-        fig.savefig(path, dpi=300)
+    with style(), _darkened(fig) if dark else nullcontext():
+        fig.savefig(path, dpi=300, facecolor=DARK[SURFACE] if dark else SURFACE)
     return path
+
+
+@contextmanager
+def _darkened(fig):
+    """Give everything in the figure its colour for dark pages. All is as before afterwards."""
+    fig.canvas.draw()  # makes the last ticks
+    changes = []  # all colours are read before any is set: axes and their background share one
+    for artist in _parts(fig):
+        mapped = getattr(artist, "get_array", lambda: None)() is not None
+        for name in ("color", "facecolor", "edgecolor", "markerfacecolor", "markeredgecolor"):
+            get, put = (getattr(artist, f"{x}_{name}", None) for x in ("get", "set"))
+            if get and put and (name == "edgecolor" or not mapped):
+                changes.append((put, get(), _dark(get())))
+        if mapped and artist.get_cmap().name == ORDERED.name:
+            changes.append((artist.set_cmap, artist.get_cmap(), ORDERED_DARK))
+        if effects := artist.get_path_effects():
+            darker = [_dark_effect(effect) for effect in effects]
+            changes.append((artist.set_path_effects, effects, darker))
+    changes = [change for change in changes if change[2] is not None]
+    try:
+        for put, _, new in changes:
+            put(new)
+        yield
+    finally:
+        for put, old, _ in reversed(changes):
+            put(old)
+
+
+def _parts(fig) -> list:
+    found = fig.findobj()
+    boxes = [text.get_bbox_patch() for text in found if isinstance(text, Text)]
+    return [*found, *(box for box in boxes if box is not None)]
+
+
+def _dark(color):
+    """The same colour or colours for a dark page, or None if there is none of ours."""
+    rgba = mpl.colors.to_rgba_array(color)
+    out, found = rgba.copy(), False
+    for light, dark in DARK.items():
+        same = np.abs(rgba[:, :3] - mpl.colors.to_rgb(light)).max(axis=1, initial=0) < 1 / 512
+        out[same, :3] = mpl.colors.to_rgb(dark)
+        found |= bool(same.any())
+    if not found:
+        return None
+    return out[0] if len(out) == 1 else out
+
+
+def _dark_effect(effect):
+    settings = dict(getattr(effect, "_gc", {}))
+    if "foreground" not in settings or (new := _dark(settings["foreground"])) is None:
+        return effect
+    return type(effect)(**settings | {"foreground": new})

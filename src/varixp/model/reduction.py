@@ -30,7 +30,6 @@ SPIKE = 10.0  # samples this many sigma from a smooth spectrum are ignored
 MAX_SPIKES = 0.2  # a transit with a larger fraction of them is unusable
 WEIGHT_TERMS = 8  # wavelength terms of the free fit that sets sample weights
 MISFIT_FACTOR = 5.0  # a transit this many times worse than the median is unusable
-MIN_BRIGHTNESS = 0.05  # of the steady spectrum; fainter transits say nothing about colour
 
 
 @dataclass(eq=False)
@@ -169,11 +168,6 @@ def reduce_transits(
             )
             continue
         G, y = G * w[:, None], y * w
-        grey = G[:, : edges[1]] @ unit_ratio(terms[0])
-        brightness = (grey @ y) / (grey @ grey)
-        if brightness < MIN_BRIGHTNESS:
-            dropped[tid] = (time, f"almost no light ({100 * brightness:.1f}% of the usual flux)")
-            continue
         c = pair["bp"].config
         parts = [G[:, i:j] for i, j in pairwise(edges[:-1])]
         P = [part.T @ part for part in parts]

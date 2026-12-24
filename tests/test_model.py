@@ -1,15 +1,19 @@
 """Ratio model, time patterns, setting selection and verdicts."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from varixp import simulate
-from varixp.core import SteadySpectrum, TimeBasis, visit_labels, wavelength_basis
+from varixp.core import SteadySpectrum, TimeBasis, gaia_days, visit_labels, wavelength_basis
 from varixp.model import Eclipses, Periodic, Smooth, States, Template, fit_ratio
 from varixp.model.nulls import shuffled_rows
+from varixp.model.ratio import _missed_visits
 from varixp.model.select import folds_of
+from varixp.products import depth_spectra, spectrum_at
+from varixp.steady import fit_steady
 
 PERIOD, EPOCH = 0.7321, 1700.2
 GAIA_ROW = {
@@ -258,3 +262,154 @@ def test_intervals_are_wider_only_when_settings_are_chosen(monkeypatch):
     monkeypatch.setattr("varixp.model.ratio.CHOICE_SPREAD", 2.2)
     np.testing.assert_allclose(spread(**fixed), before[0])
     np.testing.assert_allclose(spread(**chosen), 2 * before[1])
+
+
+# ------------------------------------------------------------------------- strong changes
+
+
+def event(factor, inside, basis, noise=0.01, seed=3):
+    """A star whose light is multiplied by ``factor`` in the visits ``inside`` selects."""
+    time = simulate.gaia_like_times(seed=seed)
+    visits = visit_labels(time)
+    chosen = np.isin(visits, inside(visits))
+
+    def ratio(w, t):
+        now = chosen[np.abs(time - t[0]).argmin()]
+        return np.full((1, len(w)), factor if now else 1.0)
+
+    spectra, _ = simulate.make_spectra(time, ratio, noise=noise, seed=seed)
+    labels = {t: "event" if c else "usual" for t, c in zip(time, chosen, strict=True)}
+    return time[chosen], fit_ratio(spectra, fit_steady(spectra), basis(labels), n_null=19)
+
+
+def change_in(fit, times, w=600.0):
+    draws = fit.ratio_draws([w], times[:1])[:, 0, 0] / fit.reference_ratio([w], draws=True)[:, 0]
+    value = fit.ratio([w], times[:1])[0, 0] / fit.reference_ratio([w])[0]
+    return value, *np.percentile(draws, [2.5, 97.5])
+
+
+def two_states(labels):
+    return States(labels, reference="usual")
+
+
+@pytest.mark.parametrize("factor", [0.1, 0.04, 0.01, 30.0, 100.0])
+@pytest.mark.parametrize("n_visits", [1, 4])
+def test_deep_fades_and_large_outbursts_keep_their_size(factor, n_visits):
+    times, fit = event(factor, lambda v: np.unique(v)[5 : 5 + n_visits], two_states)
+    value, low, high = change_in(fit, times)
+    assert value == pytest.approx(factor, rel=0.05, abs=0.01)
+    assert low - 0.02 * factor <= factor <= high + 0.02 * factor or abs(value - factor) < 0.01
+    assert np.sum(~fit.used) <= 2
+
+
+def test_smooth_follows_an_outburst():
+    time = simulate.gaia_like_times(seed=4)
+    middle, top = 2400.0, 30.0
+
+    def ratio(w, t):
+        return np.full((1, len(w)), 1 + (top - 1) * np.exp(-(((t[0] - middle) / 60) ** 2) / 2))
+
+    spectra, _ = simulate.make_spectra(time, ratio, seed=4)
+    fit = fit_ratio(spectra, fit_steady(spectra), Smooth(60), n_null=9)
+    near = time[np.abs(time - middle).argmin()]
+    truth = ratio(np.array([600.0]), [near])[0, 0]
+    got = fit.ratio([600.0], [near])[0, 0] / fit.reference_ratio([600.0])[0]
+    assert got == pytest.approx(truth, rel=0.15)
+    assert fit.reference_ratio([600.0])[0] == pytest.approx(  # the usual state is the quiet one
+        np.median(fit.ratio([600.0], fit.timebasis.grid(200))), rel=0.1
+    )
+    assert depth_spectra(fit)[0].unit == "fraction gained"
+
+
+# --------------------------------------------------------------------- reference and minima
+
+
+def test_average_over_the_cycle_counts_every_phase_once():
+    basis = Periodic(PERIOD, EPOCH, harmonics=8, reference_phases=((0.0, 1.0),))
+    np.testing.assert_allclose(basis.design(basis.reference_times()).mean(axis=0), 0, atol=1e-12)
+    unknown = Periodic(PERIOD, harmonics=8).bind([1700.0])
+    np.testing.assert_allclose(
+        unknown.design(unknown.reference_times()).mean(axis=0), 0, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_a_star_that_is_faintest_at_the_end_has_a_minimum(mirror):
+    time = simulate.gaia_like_times(seed=5)
+    start, stop = time.min(), time.max()
+
+    def ratio(w, t):
+        x = (t[0] - start) / (stop - start)
+        x = 1 - x if mirror else x
+        return (1 - np.clip(x - 0.6, 0, 1) * (1 - 0.3 * wavelength_basis(w, 2)[:, 1]))[None]
+
+    spectra, _ = simulate.make_spectra(time, ratio, seed=5)
+    fit = fit_ratio(spectra, fit_steady(spectra), Smooth(500), n_null=9)
+    deepest = depth_spectra(fit)[0]
+    assert deepest.coordinate == pytest.approx(start if mirror else stop, abs=60)
+    assert np.interp(600, deepest.wavelength, deepest.value) == pytest.approx(0.38, abs=0.08)
+
+
+def test_missed_visits_are_reported_beside_a_rejected_transit():
+    data = SimpleNamespace(
+        k=1, g_band=np.ones(1), brightness=np.array([0.5, 0.5, 0.5, 1.0, 1.0]), time=np.zeros(5)
+    )
+    solution = SimpleNamespace(
+        X=np.zeros((5, 1)), theta=np.zeros((1, 1)), visits=np.array([0, 0, 0, 1, 1])
+    )
+    assert _missed_visits(data, solution, {}) == 1
+    assert _missed_visits(data, solution, {1: "a fault"}) == 1
+
+
+def test_parts_without_transits_are_named():
+    basis = Eclipses(PERIOD, EPOCH, 0.1)
+    assert basis.unseen([EPOCH, EPOCH + 0.3 * PERIOD]) == ["the secondary eclipse"]
+    states = States({1000: "a", 1001: "a", 2000: "b"})
+    assert states.unseen([1000.0]) == ["the state 'b'"]
+    spectra, _ = simulate.make_spectra(simulate.gaia_like_times(seed=1), seed=1)
+    t = np.array([5000.0, 5100.0, 5200.0])
+    with pytest.raises(ValueError, match="does not change between"):
+        fit_ratio(spectra, fit_steady(spectra), Template(t, [0, 1, 0]))
+
+
+# ------------------------------------------------------------------------------ bad input
+
+
+@pytest.mark.parametrize(
+    ("make", "message"),
+    [
+        (lambda: Periodic(0), "positive number of days"),
+        (lambda: Periodic(np.nan), "positive number of days"),
+        (lambda: Periodic(np.inf), "positive number of days"),
+        (lambda: Periodic(1.0, np.nan), "finite"),
+        (lambda: Periodic(1.0, 2458380.73984), r"Julian date.*Pass 3183\.23984"),
+        (lambda: Periodic(1.0, 58380.23984), r"MJD.*Pass 3183\.23984"),
+        (lambda: Eclipses(1.0, 2458380.7, 0.1), "Julian date"),
+        (lambda: Eclipses(1.0, 2000.0, 1.5), "fractions of the period"),
+        (lambda: Eclipses(1.0, 2000.0, 0.1, secondary_phase=np.nan), "secondary_phase"),
+        (lambda: Template([2458380.0, 2458390.0], [0, 1]), "Julian date"),
+        (lambda: States({2458380.0: "a", 2458390.0: "b"}, "a"), "Julian date"),
+        (lambda: States({2000: "quiet", 2100: "dip"}), "reference='dip'"),
+        (lambda: Smooth(0), "positive number"),
+        (lambda: Smooth(-5), "positive number"),
+        (lambda: Smooth(start=3000, stop=2000), "before its end"),
+        (lambda: Smooth(quiescence=(2458380.0, 2458390.0)), "Julian date"),
+        (lambda: simulate.make_spectra([1.0], noise=0), "noise"),
+    ],
+)
+def test_impossible_settings_are_refused(make, message):
+    with pytest.raises(ValueError, match=message):
+        make()
+
+
+def test_impossible_fit_options_are_refused(coloured):
+    spectra, _ = simulate.make_spectra([1.0, 2.0], seed=1)
+    for options in ({"tau": 0}, {"tau": np.nan}, {"n_wavelength": -2}, {"n_wavelength": 0}):
+        with pytest.raises(ValueError, match=next(iter(options))):
+            fit_ratio(spectra, None, Periodic(1.0), **options)
+    fit = coloured[-1]
+    with pytest.raises(ValueError, match="Julian date"):
+        spectrum_at(fit, time=2458380.5)
+    with pytest.raises(ValueError, match="must be a number"):
+        spectrum_at(fit, phase=np.nan)
+    assert gaia_days([1.0, 2.0]) == [1.0, 2.0]

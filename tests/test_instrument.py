@@ -3,28 +3,30 @@
 import io
 import json
 import zipfile
-from pathlib import Path
 
 import gaiaxpy as gx
 import numpy as np
 import pandas as pd
 import pytest
 from gaiaxpy.xp_epoch_spectra import evaluate_aij, evaluate_design
+from servers import file_server
 
 from varixp import calibration as cal
 from varixp import instrument as ins
 from varixp.core import BANDS, Config
+from varixp.io import transfer
 from varixp.quality import quality_report
+from varixp.samples import FOLDER
 from varixp.simulate import gaia_like_times, make_spectra
 from varixp.steady import fit_steady
 
-DATA = Path(__file__).parent / "data"
-MINI = DATA / "calibration_mini.h5"
+MINI = FOLDER / "calibration.h5"
+STARS = {"showcase": "eclipsing_binary", "quiet": "quiet_star"}
 
 
 @pytest.fixture(scope="module")
 def epochs():
-    return {n: pd.read_parquet(DATA / f"{n}.parquet") for n in ("showcase", "quiet")}
+    return {n: pd.read_parquet(FOLDER / f"{stem}_spectra.parquet") for n, stem in STARS.items()}
 
 
 @pytest.fixture(scope="module")
@@ -268,27 +270,45 @@ def test_masking_that_follows_brightness_is_reported():
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setattr(cal, "HOME", tmp_path / "home")
+    monkeypatch.setenv("VARIXP_HOME", str(tmp_path / "home"))
     monkeypatch.delenv(cal.ENVIRONMENT, raising=False)
     return tmp_path / "home"
 
 
+def hdf5(path):
+    path.write_bytes(cal.HDF5 + path.name.encode())
+    return path
+
+
 def test_find_calibration_order(home, tmp_path, monkeypatch):
-    with pytest.raises(FileNotFoundError, match="download_calibration"):
+    with pytest.raises(FileNotFoundError, match="varixp calibration --download"):
         cal.find_calibration()
-    files = [tmp_path / n for n in ("a.h5", "b.h5", "c.h5")]
-    for f in files:
-        f.write_bytes(b"x")
+    files = [hdf5(tmp_path / n) for n in ("a.h5", "b.h5", "c.h5")]
     home.mkdir()
-    (home / cal.FILE_NAME).write_bytes(b"x")
+    hdf5(home / cal.FILE_NAME)
     assert cal.find_calibration() == home / cal.FILE_NAME
     cal.set_calibration(files[0])
     assert cal.find_calibration() == files[0].resolve()
     monkeypatch.setenv(cal.ENVIRONMENT, str(files[1]))
     assert cal.find_calibration() == files[1]
     assert cal.find_calibration(files[2]) == files[2]
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match=r"missing\.h5.*--set"):
         cal.find_calibration(tmp_path / "missing.h5")
+
+
+def test_wrong_calibration_files_are_refused(home, tmp_path, monkeypatch):
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    right = hdf5(tmp_path / "right.h5")
+    assert cal.set_calibration("~/right.h5") == right.resolve()
+    monkeypatch.setenv(cal.ENVIRONMENT, "~/right.h5")
+    assert cal.find_calibration() == right
+    (tmp_path / "gaiaxpy.zip").write_bytes(b"PK\x03\x04")
+    with pytest.raises(ValueError, match="Unzip it"):
+        cal.set_calibration(tmp_path / "gaiaxpy.zip")
+    (tmp_path / "notes.txt").write_text("hello")
+    with pytest.raises(ValueError, match="not ESA's calibration file"):
+        cal.set_calibration(tmp_path / "notes.txt")
 
 
 def test_checksum_is_remembered_until_the_file_changes(home, tmp_path):
@@ -304,18 +324,52 @@ def test_checksum_is_remembered_until_the_file_changes(home, tmp_path):
     assert cal.provenance(f)["sha256"] != "remembered"
 
 
-def test_download_unpacks_the_calibration_file(home, monkeypatch):
+def test_a_checksum_that_cannot_be_kept_is_no_problem(home, tmp_path, monkeypatch):
+    def refuse(path, write):
+        raise PermissionError(13, "Permission denied")
+
+    f = hdf5(tmp_path / "a.h5")
+    monkeypatch.setattr(cal.cache, "replace", refuse)
+    assert len(cal.provenance(f)["sha256"]) == 64
+    with pytest.raises(OSError, match="VARIXP_HOME to a folder where it can"):
+        cal.set_calibration(f)
+
+
+@pytest.mark.parametrize("text", ["", "{", "[1]", "3"])
+def test_damaged_settings_name_their_file(home, text):
+    home.mkdir(exist_ok=True)
+    (home / "config.json").write_text(text)
+    with pytest.raises(ValueError, match=r"config\.json is damaged\. Delete it"):
+        cal.find_calibration()
+    (home / "config.json").write_text("{}", "utf-8-sig")  # as Windows PowerShell writes it
+    with pytest.raises(FileNotFoundError):
+        cal.find_calibration()
+
+
+def test_download_replaces_a_lost_file(home, tmp_path, monkeypatch):
+    """The download breaks off once, and an older setting points to a file that is gone."""
+    lost = hdf5(tmp_path / "lost.h5")
+    cal.set_calibration(lost)
+    lost.unlink()
+    with pytest.raises(FileNotFoundError, match="set_calibration"):
+        cal.find_calibration()
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
-        z.writestr(f"gaia-dr4-gaiaxpy/{cal.FILE_NAME}", b"calibration")
+        z.writestr(f"gaia-dr4-gaiaxpy/{cal.FILE_NAME}", cal.HDF5 + bytes(range(256)) * 40)
+    asked = []
+    monkeypatch.setattr(transfer, "WAIT", 0)
+    monkeypatch.setattr(transfer, "BLOCK", 64)
+    with file_server(buffer.getvalue(), asked, breaks=1) as url:
+        path = cal.download_calibration(url)
+    assert len(asked) == 2 and asked[1].startswith("bytes=")
+    assert path.read_bytes().startswith(cal.HDF5) and path.stat().st_size == 8 + 256 * 40
+    assert cal.find_calibration() == path
+    assert {p.name for p in home.iterdir()} == {cal.FILE_NAME, "config.json", "calibration.lock"}
 
-    class Reply(io.BytesIO):
-        def raise_for_status(self): ...
-
-        def iter_content(self, size):
-            yield self.read()
-
-    monkeypatch.setattr(cal.requests, "get", lambda *a, **k: Reply(buffer.getvalue()))
-    path = cal.download_calibration()
-    assert path.read_bytes() == b"calibration"
-    assert [p.name for p in home.iterdir()] == [cal.FILE_NAME]
+    with file_server(b"<html>Sorry</html>", []) as url, pytest.raises(ValueError, match="damaged"):
+        cal.download_calibration(url)
+    assert cal.find_calibration() == path  # the good file is still there
+    monkeypatch.setattr(cal, "DISK", 1e18)
+    with pytest.raises(OSError, match="VARIXP_HOME"):
+        cal.download_calibration(url)

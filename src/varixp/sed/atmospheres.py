@@ -14,13 +14,14 @@ import numpy as np
 from astropy.io import fits
 
 from ..io import cache
-from ..io.bulk import _http
+from ..io.transfer import download, one_at_a_time
 
 NAME = "hlsp_reference-atlases_hst_multi_castelli-kurucz-2004-atlas_multi_v2_synphot3.tar"
 URL = f"https://archive.stsci.edu/hlsps/reference-atlases/{NAME}"
 SHA256 = "8f7a220bc9480900c372015847057b06a2c218ae8b2dbf8020e6a1dd2990b42c"
 FLAM = 1e-2  # erg s-1 cm-2 A-1 in W m-2 nm-1
 OPTICAL = np.arange(310.0, 1201.0)  # nm, the range that Gaia's photometers can see
+INFRARED_END = 5500.0  # nm, how far models must reach for 2MASS and WISE
 INFRARED_LIMIT = 6000.0  # nm
 
 
@@ -47,7 +48,17 @@ class AtmosphereGrid:
     @classmethod
     def from_models(cls, wavelength, teff, logg, metallicity, log_flux, **options):
         """A grid whose missing models are NaN. They must be missing from low gravity upwards."""
+        wavelength, teff, logg, metallicity = (
+            np.asarray(a, float) for a in (wavelength, teff, logg, metallicity)
+        )
         log_flux = np.array(log_flux, np.float32)
+        if not np.array_equal(wavelength[: len(OPTICAL)], OPTICAL):
+            raise ValueError("wavelength must start with varixp.sed.atmospheres.OPTICAL, in nm")
+        shape = (len(teff), len(logg), len(metallicity), len(wavelength))
+        if log_flux.shape != shape:
+            raise ValueError(f"log_flux must have the shape {shape}, not {log_flux.shape}")
+        if len(teff) < 4 or len(logg) < 2 or len(metallicity) < 2:
+            raise ValueError("models need at least 4 temperatures, 2 gravities, 2 metallicities")
         missing = np.isnan(log_flux).any(axis=-1)
         for k in range(len(logg) - 2, -1, -1):
             log_flux[:, k][missing[:, k]] = log_flux[:, k + 1][missing[:, k]]
@@ -112,14 +123,12 @@ def fetch_grid(refresh: bool = False) -> Path:
     """Download the grid once (43 MB, from STScI) and keep a compact copy in the cache."""
     path = cache.entry("models", "ck04.npz")
     if refresh or not path.exists():
-        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
-            archive = Path(folder) / NAME
-            with _http().get(URL, stream=True, timeout=(15, 120)) as reply:
-                reply.raise_for_status()
-                with archive.open("wb") as file:
-                    for chunk in reply.iter_content(1 << 20):
-                        file.write(chunk)
-            build_grid(archive, path)
+        with one_at_a_time(path.with_suffix(".lock")):
+            if refresh or not path.exists():  # another process may have made it in the meantime
+                with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+                    archive = Path(folder) / NAME
+                    download(URL, archive, "Model atmospheres")
+                    build_grid(archive, path)
     return path
 
 
@@ -162,5 +171,10 @@ def build_grid(archive: str | Path, path: Path) -> None:
 @lru_cache(maxsize=2)
 def load_grid(path: str | Path | None = None) -> AtmosphereGrid:
     """The model grid. The first call downloads 43 MB from STScI."""
-    with np.load(path or fetch_grid()) as data:
-        return AtmosphereGrid.from_models(**{name: data[name] for name in data.files})
+
+    def read(file: Path) -> AtmosphereGrid:
+        return AtmosphereGrid.from_models(**cache.read_arrays(file))
+
+    if path is not None:
+        return read(Path(path))
+    return cache.keep(fetch_grid(), lambda: fetch_grid(refresh=True), read)

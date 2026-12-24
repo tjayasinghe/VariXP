@@ -1,7 +1,9 @@
 """Data access: file formats, the cache, both download routes and catalogue lookups."""
 
 import io
+import os
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -9,12 +11,14 @@ import pandas as pd
 import pytest
 import requests
 from astropy.table import Table
+from servers import busy_server, file_server
 
 from varixp import io as vio
-from varixp.io import archive, bulk, cache, schema
+from varixp.io import archive, bulk, cache, schema, transfer
+from varixp.samples import FOLDER
 
 STAR = 203551385701760
-SHOWCASE = Path(__file__).parent / "data" / "showcase.parquet"
+SHOWCASE = FOLDER / "eclipsing_binary_spectra.parquet"
 
 
 @pytest.fixture(autouse=True)
@@ -222,6 +226,7 @@ def test_cache_round_trip(reference, tmp_path):
 
 def test_cache_dir_default(monkeypatch, tmp_path):
     monkeypatch.delenv("VARIXP_CACHE")
+    monkeypatch.delenv("VARIXP_HOME")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert vio.cache_dir() == tmp_path / ".varixp" / "cache"
 
@@ -420,7 +425,7 @@ def test_mean_spectrum_from_the_archive_then_bulk(server, monkeypatch):
         vio.fetch_mean_spectrum(STAR + 1)
 
     monkeypatch.setattr(archive, "SHORT_PATIENCE", -1)
-    monkeypatch.setattr(bulk, "fetch_mean_spectrum", lambda source_id: first)
+    monkeypatch.setattr(bulk, "fetch_mean_spectrum", lambda source_id, patience: first)
     server[0].append(requests.ConnectionError())
     with pytest.warns(UserWarning, match="bulk files instead"):
         second = vio.fetch_mean_spectrum(STAR, refresh=True)
@@ -435,7 +440,7 @@ def test_auto_falls_back_to_bulk_and_reuses_the_copy(monkeypatch):
         calls.append("archive")
         raise vio.ArchiveError("The Gaia Archive is too busy.")
 
-    def bulk_copy(source_id):
+    def bulk_copy(source_id, patience=None):
         calls.append("bulk")
         return frame
 
@@ -447,3 +452,280 @@ def test_auto_falls_back_to_bulk_and_reuses_the_copy(monkeypatch):
     second = vio.load_epochs(source_id)
     assert calls == ["archive", "bulk"]
     assert len(first) == len(second) == len(frame)
+
+
+# ------------------------------------------------------------------------------ when things fail
+
+
+def test_a_break_in_the_answer_is_retried(reference, server):
+    content = zipped(EPOCH_SPECTRUM_XP=as_text(reference).to_csv(index=False))
+    server[0].extend([requests.exceptions.ChunkedEncodingError("broken"), Reply(content)])
+    assert len(vio.load_epochs(STAR, source="archive")) == len(reference)
+
+
+def test_no_connection_is_found_out_once(server, monkeypatch):
+    monkeypatch.setattr(archive, "_offline_until", 0.0)
+    error = requests.ConnectionError("Failed to resolve 'gea.esac.esa.int'")
+    server[0].extend([error, error])
+    for _ in range(3):  # two requests are enough for all of them
+        with pytest.raises(vio.ArchiveError, match="internet connection"):
+            vio.fetch_source(STAR)
+    assert len(server[1]) == 2
+    assert isinstance(error, OSError) and issubclass(vio.ArchiveError, OSError)
+    monkeypatch.setattr(bulk, "fetch_epochs", lambda *args: pytest.fail("there is no connection"))
+    with pytest.raises(vio.ArchiveError, match="internet connection"):
+        vio.load_epochs(STAR)
+
+
+def test_waiting_ends_on_time(monkeypatch):
+    """No request may last longer than the time that is left."""
+    clock, limits = [1000.0], []
+
+    def post(url, data, timeout):
+        limits.append(timeout[1])
+        clock[0] += timeout[1]
+        raise requests.ReadTimeout()
+
+    monkeypatch.setattr(archive.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(archive.requests, "post", post)
+    with pytest.raises(vio.ArchiveError, match=r"did not answer\. VariXP kept trying for 45 s"):
+        archive.tap("SELECT 1")
+    assert clock[0] == 1045 and limits == [45]
+
+
+def test_a_notice_in_place_of_data(server, monkeypatch, reference):
+    page = Reply(b"<html>Maintenance today</html>")
+    server[0].append(page)
+    with pytest.raises(vio.ArchiveError, match="not data"):
+        vio.load_epochs(STAR, source="archive")
+    monkeypatch.setattr(bulk, "fetch_epochs", lambda source_id, patience: reference)
+    server[0].append(page)
+    with pytest.warns(UserWarning, match="bulk files instead"):
+        assert len(vio.load_epochs(STAR)) == len(reference)
+
+
+def test_flags_that_failed_are_asked_for_again(server, monkeypatch):
+    monkeypatch.setattr(archive, "SHORT_PATIENCE", -1)
+    server[0].extend([Reply(zipped(p=PHOTOMETRY)), requests.ConnectionError()])
+    with pytest.warns(UserWarning, match="no rejection flags"):
+        first = vio.fetch_photometry(STAR)
+    assert first.rejected.sum() == 1
+    server[0].append(Reply(zipped(f=FLAGS)))
+    assert vio.fetch_photometry(STAR).rejected.sum() == 2
+    assert vio.fetch_photometry(STAR).attrs["rejected_by"] == ["photometry", "variability"]
+
+
+def test_infrared_belongs_to_the_star_itself(monkeypatch):
+    """A neighbour within 2 arcsec may have a match where the star has none."""
+    row = {"j_m": 12.0, "j_msigcom": 0.02, "h_m": 12.0, "h_msigcom": 0.02, "ks_m": 12.0}
+    row |= {"ks_msigcom": 0.02, "w1mpro": 12.0, "w1mpro_error": 0.02, "w2mpro": 12.0}
+    row |= {"w2mpro_error": 0.02, "ph_qual": "AAA", "cc_flags": "0000"}
+    asked = []
+
+    def infrared(neighbours, matched):
+        def tap(query):
+            asked.append(query)
+            if "dr3_neighbourhood" in query:
+                return pd.DataFrame(neighbours, columns=["dr3_source_id", "angular_distance"])
+            dr3 = int(query.rsplit("=", 1)[1])
+            return pd.DataFrame([row] if dr3 in matched else [], columns=list(row))
+
+        monkeypatch.setattr(archive, "tap", tap)
+        return vio.fetch_infrared(STAR, refresh=True)
+
+    star, other = 203551385701760, 203551385701761
+    assert infrared([[star, 0.4], [other, 1214.5]], {other}) == {}
+    assert infrared([[other, 1214.5]], {other}) == {}
+    assert infrared([], {other}) == {}
+    found = infrared([[star, 0.4], [other, 900.0]], {star})
+    assert set(found) == {"J", "H", "Ks", "W1", "W2"}
+    assert not any("LEFT JOIN" in query for query in asked)  # the Archive gives up on those
+
+
+@pytest.mark.parametrize(
+    ("star", "message"),
+    [(2.0355138570176e14, "floating-point"), (2**63, "19 digits"), (0, "19 digits"), ("x", "star")],
+)
+def test_untrustworthy_star_numbers(star, message):
+    for function in (vio.load_epochs, vio.fetch_photometry, vio.fetch_source, vio.fetch_infrared):
+        with pytest.raises(ValueError, match=message):
+            function(star)
+    assert schema.source_number(np.int64(STAR)) == schema.source_number(f"Gaia DR4 {STAR}") == STAR
+
+
+def test_the_last_download_is_used(reference, monkeypatch):
+    old = reference.iloc[:40].copy()
+    old.attrs = reference.attrs
+    monkeypatch.setattr(archive, "fetch_epochs", lambda source_id, patience: old)
+    monkeypatch.setattr(bulk, "fetch_epochs", lambda source_id, patience: reference)
+    assert len(vio.load_epochs(STAR)) == 40
+
+    def busy(source_id, patience):
+        raise vio.ArchiveError("The Gaia Archive is too busy.")
+
+    monkeypatch.setattr(archive, "fetch_epochs", busy)
+    past = cache.entry("archive", f"{STAR}_xp.parquet")
+    os.utime(past, (1e9, 1e9))
+    with pytest.warns(UserWarning, match="bulk files instead"):
+        vio.load_epochs(STAR, refresh=True)
+    assert len(vio.load_epochs(STAR)) == len(reference)
+
+
+def test_damaged_copies_are_made_again(reference, monkeypatch):
+    monkeypatch.setattr(archive, "fetch_epochs", lambda source_id, patience: reference)
+    vio.load_epochs(STAR)
+    path = cache.entry("archive", f"{STAR}_xp.parquet")
+    path.write_bytes(path.read_bytes()[:500])
+    with pytest.warns(UserWarning, match="damaged"):
+        assert len(vio.load_epochs(STAR)) == len(reference)
+    contents = bytearray(path.read_bytes())  # a few wrong bytes, in the middle of the values
+    contents[len(contents) // 3 : len(contents) // 3 + 64] = bytes(64)
+    path.write_bytes(contents)
+    with pytest.warns(UserWarning, match="damaged"):
+        pd.testing.assert_frame_equal(vio.load_epochs(STAR), reference)
+    table = pd.DataFrame({name: [1.0] for name in archive.SOURCE_COLUMNS})
+    monkeypatch.setattr(archive, "tap", lambda query: table)
+    vio.fetch_source(STAR)
+    path = cache.entry("archive", f"{STAR}_source.json")
+    path.write_text('{"ra": ')
+    with pytest.warns(UserWarning, match="damaged"):
+        assert vio.fetch_source(STAR)["ra"] == 1.0
+
+
+def test_a_file_in_use_is_replaced_a_moment_later(tmp_path, monkeypatch):
+    path, tries, replace = tmp_path / "x", [], os.replace
+
+    def busy(*names):
+        tries.append(names)
+        if len(tries) < 3:
+            raise PermissionError("in use")
+        replace(*names)
+
+    monkeypatch.setattr(cache.os, "replace", busy)
+    cache.replace(path, lambda temporary: temporary.write_text("new"))
+    assert path.read_text() == "new" and len(tries) == 3
+
+
+def test_a_folder_without_write_access_is_explained(tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("VARIXP_CACHE", str(tmp_path / "file" / "cache"))
+    with pytest.raises(OSError, match="VARIXP_HOME"):
+        vio.cache_dir()
+
+
+def test_a_bulk_server_that_stays_busy_costs_only_the_extra(monkeypatch):
+    """Four retries, and then an ArchiveError, which the analysis can do without."""
+    adapter = transfer.http().get_adapter("https://server")
+    quick = adapter.max_retries.new(backoff_factor=0)
+    with busy_server() as (url, asked):
+        session = requests.Session()
+        session.mount("http://", type(adapter)(max_retries=quick))
+        monkeypatch.setattr(bulk, "_http", lambda: session)
+        with pytest.raises(archive.ArchiveError, match="answered HTTP 503"):
+            bulk._get(url)
+    assert len(asked) == 5
+
+
+def test_a_web_page_is_not_an_empty_table(server):
+    """Or the star would have no period from then on, because the cache keeps what it finds."""
+    replies, _ = server
+    replies.append(Reply(b"\n<html><body><h1>Down for maintenance</h1></body></html>"))
+    with pytest.raises(archive.ArchiveError, match="perhaps a notice"):
+        vio.fetch_variability(STAR)
+    assert not list(vio.cache_dir().rglob(f"*{STAR}*"))
+
+
+def test_damaged_arrays_are_a_value_error(tmp_path):
+    path, rng = tmp_path / "grid.npz", np.random.default_rng(0)
+    values = np.round(rng.normal(size=(200, 300)), 2)
+    np.savez_compressed(path, values=values)
+    np.testing.assert_array_equal(cache.read_arrays(path)["values"], values)
+    good = path.read_bytes()
+    for start in rng.integers(0, len(good) - 4096, 20):
+        path.write_bytes(good[:start] + bytes(4096) + good[start + 4096 :])
+        with pytest.raises(ValueError, match=r"grid\.npz is damaged"):
+            cache.read_arrays(path)
+
+
+def test_bulk_files_that_changed(reference, tmp_path, monkeypatch):
+    """First a notice in place of the file list, then a file that ESA has replaced."""
+    path = "data/region=000/sector_001/F_000_001_001.parquet"
+    write(reference, tmp_path / "new.parquet")
+    write(reference.assign(source_id=STAR + 5), tmp_path / "old.parquet")
+    server = {"list": b"<html>Notice</html>", "file": (tmp_path / "old.parquet").read_bytes()}
+    broken = []
+
+    class Session:
+        def get(self, url, headers=None, timeout=None):
+            if url.endswith("_data_file_sizes.txt"):
+                return Reply(server["list"])
+            if not broken:
+                broken.append(url)
+                raise requests.exceptions.ChunkedEncodingError("broken")
+            first, last = headers["Range"].removeprefix("bytes=").split("-")
+            data = server["file"]
+            part = data[int(first) : int(last) + 1] if first else data[-int(last) :]
+            return Reply(part, 206, {"Content-Range": f"bytes x/{len(data)}"})
+
+    monkeypatch.setattr(bulk, "_http", Session)
+    monkeypatch.setattr(bulk, "FOOTER_BYTES", 20000)
+    with pytest.raises(vio.ArchiveError, match="notice"):
+        vio.load_epochs(STAR, source="bulk")
+    server["list"] = f"./{path}\t1\n".encode()
+    assert len(vio.load_epochs(STAR + 5, source="bulk")) == len(reference)
+    server["file"] = (tmp_path / "new.parquet").read_bytes()
+    assert len(vio.load_epochs(STAR, source="bulk")) == len(reference)
+
+
+def test_a_bulk_server_that_is_down(monkeypatch):
+    class Session:
+        def get(self, url, headers=None, timeout=None):
+            raise requests.ConnectionError("no route")
+
+    monkeypatch.setattr(bulk, "_http", Session)
+    with pytest.raises(vio.ArchiveError, match="internet connection"):
+        vio.load_epochs(STAR, source="bulk")
+
+
+def test_zip_files_with_other_things_inside(reference, tmp_path):
+    good = as_text(reference).to_csv(index=False)
+    path = tmp_path / "all.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("__MACOSX/._x.csv", b"\x00\x05\x16\xb0")
+        z.writestr("plot.png", b"\x89PNG\r\n\x1a\n\x00\xff")
+        z.writestr("readme.txt", "hello")
+        z.writestr("x.csv", good)
+    assert len(vio.read_epochs(path)) == len(reference)
+    path.write_bytes(path.read_bytes()[:2000])
+    with pytest.raises(ValueError, match="incomplete"):
+        vio.read_epochs(path)
+
+
+def test_downloads_go_on_after_a_break(tmp_path, monkeypatch):
+    monkeypatch.setattr(transfer, "WAIT", 0)
+    monkeypatch.setattr(transfer, "BLOCK", 64)
+    content = bytes(range(256)) * 50
+    for ranges, requests_made in ((True, 3), (False, 3)):
+        asked, path = [], tmp_path / f"{ranges}"
+        with file_server(content, asked, breaks=2, ranges=ranges) as url:
+            transfer.download(url, path, "Test")
+            transfer.download(url, path, "Test")  # nothing is left to do
+        assert path.read_bytes() == content
+        assert len(asked) == requests_made + 1
+        assert bool(asked[1])  # it asked for the rest only
+    monkeypatch.setattr(transfer, "TRIES", 1)
+    with pytest.raises(vio.ArchiveError, match="broke off"):
+        transfer.download(url, tmp_path / "x", "Test")  # the server is gone
+
+
+def test_locks(tmp_path):
+    path, inside = tmp_path / "lock", []
+
+    def work(k):
+        with transfer.one_at_a_time(path), transfer.one_at_a_time(path):  # twice in one thread
+            inside.append(k)
+            assert len(inside) == 1
+            inside.pop()
+
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(work, range(6)))

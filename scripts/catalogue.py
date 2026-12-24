@@ -24,7 +24,7 @@ import pandas as pd
 
 import varixp as vx
 from varixp.sed import load_grid
-from varixp.sed.binary import usual_mass
+from varixp.sed.binary import mass_excess
 from varixp.sed.dustmap import download_dust_map, dust_map_path
 from varixp.sed.response import response
 
@@ -34,7 +34,6 @@ FITS = ROOT / "out" / "catalogue"
 
 HOT, COOL = 20_000, 4_000  # K, the range in which the model atmospheres were tested
 MIN_PARALLAX_SNR = 10
-MASS_LIMIT = 0.1  # dex. 3 of 95 test binaries lie beyond it, and all 3 fits are wrong by over 10%
 MIN_CYCLES, MIN_OUTSIDE = 3, 10  # in the middle half of each eclipse, and outside both
 
 # What VariXP's warnings mean for a system. Every warning must be listed here.
@@ -47,11 +46,16 @@ WARNINGS = {
     "Both eclipses are much deeper": "third_star",
     "The model misses the brightness": "misfit",
     "The best model misses the spectrum": "misfit",
+    "The orbit needs stars that are": "mass",
+    "The single best fit has a ratio": "radius_ratio",
     "Gaia's astrometry is disturbed": "astrometry",
     "The eclipses allow a ratio": "radius_ratio",
+    "Another solution is only": "radius_ratio",
     "The spectrum does not fit the dust map": "dust",
     "The extinction comes from the spectrum alone": "dust",
     "The star may lie beyond the last star": "dust",
+    "A star is above": "hot",
+    "A star is below": "cool",
 }
 SEVERE = (
     "period",
@@ -110,7 +114,7 @@ def fit(star):
     except (LookupError, ValueError, OSError) as error:
         return out | {"problem": str(error)[:200]}  # not kept, so the next run tries again
     out["summary"] = {name: list(value) for name, value in pair.summary.items()}
-    out["warnings"] = pair.warnings
+    out["warnings"], out["mass_excess"] = pair.warnings, mass_excess(pair)
     out["map_a0"] = None if pair.dust_map is None else pair.dust_map.value
     out["spectrum_misfit"] = float(pair.model.single.model_error)
     out["n_spectra"] = len(source.epochs)
@@ -119,14 +123,6 @@ def fit(star):
     temporary.write_text(json.dumps(out))
     temporary.replace(path)
     return out
-
-
-def mass_excess(summary):
-    """Total mass that the orbit needs, relative to what such stars usually weigh, in dex."""
-    usual = 0
-    for k in (1, 2):
-        usual += 10 ** usual_mass(*(np.log10(summary[f"{n}{k}"][0]) for n in ("teff", "radius")))
-    return float(np.log10((summary["mass1"][0] + summary["mass2"][0]) / usual))
 
 
 def flags(star, found):
@@ -141,7 +137,6 @@ def flags(star, found):
     raised["hot"], raised["cool"] = max(teff) > HOT, min(teff) < COOL
     raised["parallax"] = not star["parallax"] > MIN_PARALLAX_SNR * star["parallax_error"]
     raised["astrometry"] |= not np.isfinite(star["ruwe"])
-    raised["mass"] = abs(mass_excess(found["summary"])) > MASS_LIMIT
     raised["period"] = star["period_check"] in ("other", "unclear")
     return raised
 
@@ -157,7 +152,7 @@ def row(star, found):
         for value, end in zip(found["summary"][name], ("", "_low", "_high"), strict=True):
             out[name + end] = round(value, digits) if digits else round(value)
     out["map_a0"] = None if found["map_a0"] is None else round(found["map_a0"], 3)
-    out["mass_excess"] = round(mass_excess(found["summary"]), 3)
+    out["mass_excess"] = round(found["mass_excess"], 3)
     out |= {name: star[name] for name in ("parallax", "parallax_error", "ruwe")}
     out |= {name: found[name] for name in ("cycles1", "cycles2", "outside")}
     same = ("vsx_type", "vsx_period", "period_check", "outer_period", "outer_period_error")

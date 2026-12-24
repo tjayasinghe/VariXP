@@ -13,7 +13,7 @@ from ..products.eclipses import depth_spectra
 from ..products.spectra import calibrated_bases, default_wavelength
 from ..sed.binary import BinaryParameters
 from . import style as st
-from .figures import _credit, _place
+from .figures import _credit, _notes, _place, _write_notes
 
 STARS = (st.BLUE, st.ORANGE)
 HANDOVER = 635.0  # nm, where the model changes from BP to RP
@@ -34,22 +34,29 @@ SHARED = (
 
 
 def plot_binary(pair: BinaryParameters):
-    """Both eclipses, the light of each star, the colour of the missing light, and the values."""
+    """Both eclipses, the light of each star, the colour of the missing light, and the values.
+
+    Smooth changes at one and two cycles per orbit, from close stars or spots, are fitted next to
+    the eclipses. They are taken out of the points and curves shown here.
+    """
     with st.style(8.5):
-        fig = plt.figure(figsize=(st.WIDTHS["double"], 6.5))
+        notes, low = _notes(pair.warnings, 6.3)
+        up = low + (0.0 if pair.fit.verdict.supported else 0.25)  # room for the red label
+        fig = plt.figure(figsize=(st.WIDTHS["double"], 6.5 + up))
         axes = [fig.add_axes([0.1, 0.1, 0.5, 0.5], label=str(k)) for k in range(5)]
         first, second, spectrum, lost, sky = axes
-        _place(first, 0.68, 4.85, 1.9, 1.25)
-        _place(second, 2.77, 4.85, 1.9, 1.25)
-        _place(spectrum, 0.68, 2.65, 3.99, 1.3)
-        _place(lost, 0.68, 0.5, 3.99, 1.3)
-        _place(sky, 5.0, 4.5, 2.0, 1.6)
+        _place(first, 0.68, up + 4.85, 1.9, 1.25)
+        _place(second, 2.77, up + 4.85, 1.9, 1.25)
+        _place(spectrum, 0.68, up + 2.65, 3.99, 1.3)
+        _place(lost, 0.68, low + 0.5, 3.99, 1.3)
+        _place(sky, 5.0, up + 4.5, 2.0, 1.6)
         _eclipses(first, second, pair)
         _spectrum(spectrum, pair)
         _lost(lost, pair)
         _sky(sky, pair)
         fig.align_ylabels([first, spectrum, lost])
-        _table(fig, pair)
+        _table(fig, pair, up)
+        _write_notes(fig, notes, low)
         _credit(fig)
     return fig
 
@@ -57,7 +64,8 @@ def plot_binary(pair: BinaryParameters):
 def _eclipses(first, second, pair: BinaryParameters) -> None:
     model, best = pair.model, pair.best
     if len(model.g):
-        time, light, error, name = model.g_time, model.steady_g(best), model.g_error, "G brightness"
+        time, light, error = model.g_time, model.steady_g(best), model.g_error
+        name = "G, slow changes removed"
     else:
         time, light, name = model.time, model.brightness, "XP brightness"
         error = np.full(len(time), 0.012)
@@ -69,7 +77,9 @@ def _eclipses(first, second, pair: BinaryParameters) -> None:
     half = 0.8 * model.duration
     low = [1.0]
     titles = ("Star 1 eclipsed", "Star 2 eclipsed")
-    for ax, centre, color, title in zip((first, second), middle, STARS, titles, strict=True):
+    covered = model.geometry(best[None], time)[0, :, :, 0] > 0
+    panels = zip((first, second), middle, STARS, titles, covered, strict=True)
+    for ax, centre, color, title, inside in panels:
         st.dress(ax)
         x = np.linspace(centre - half, centre + half, 300)
         moment = model.epoch + (x + 1e-3 * best[12]) * model.period
@@ -90,7 +100,7 @@ def _eclipses(first, second, pair: BinaryParameters) -> None:
             elinewidth=0.8,
             zorder=3,
         )
-        if not np.any(shown & (np.interp(near, x, curve) < 0.995)):
+        if not np.any(shown & inside):
             where = {"transform": ax.transAxes, "ha": "center", "va": "bottom"}
             ax.text(0.5, 0.04, "Not observed by Gaia", color=st.INK2, **where)
         low += [curve.min(), *light[shown]]
@@ -145,6 +155,7 @@ def _lost(ax, pair: BinaryParameters) -> None:
     top = 0.0
     hidden = model.geometry(pair.best[None], model.time)[0, :, :, 0]
     ratios = model.predict(pair.best)["ratio"][0]
+    steady = model.steady_g(pair.best) / model.g if len(model.g) else None
     for star, color in zip(hidden, STARS, strict=True):
         if star.max() < 0.03:
             continue
@@ -156,19 +167,24 @@ def _lost(ax, pair: BinaryParameters) -> None:
             np.asarray(v)
             for v in (spectrum.wavelength, spectrum.value, spectrum.low, spectrum.high)
         )
+        if steady is not None:
+            slow = steady[np.abs(model.g_time - model.time[deepest]).argmin()]
+            value, low, high = (1 - slow * (1 - v) for v in (value, low, high))
         ax.fill_between(w, 100 * low, 100 * high, color=color, alpha=0.3, lw=0)
         ax.plot(w, 100 * value, color=color, lw=0.8, ls=(0, (4, 2)))
         ax.plot(wave[keep][order], curve, color=color, lw=1.8)
         top = max(top, 100 * np.max(high), curve.max())
+    name = "Measured" if steady is None else "Measured, slow changes removed"
     handles = [
-        Line2D([], [], color=st.INK2, lw=0.8, ls=(0, (4, 2)), label="Measured, 68% interval"),
+        Line2D([], [], color=st.INK2, lw=0.8, ls=(0, (4, 2)), label=name),
         Line2D([], [], color=st.INK2, lw=1.8, label="Two-star model"),
     ]
     ax.set_xlim(400, 1000)
     ax.set_ylim(0, 1.12 * top)
     ax.yaxis.set_major_locator(st.ticks(4))
     ax.set(xlabel="Wavelength (nm)", ylabel="Light lost (%)")
-    st.header(ax, "Missing light in the deepest spectra", handles)
+    bad = not pair.fit.verdict.supported
+    st.header(ax, "Missing light in the deepest spectra", handles, bad)
 
 
 def _sky(ax, pair: BinaryParameters) -> None:
@@ -202,9 +218,9 @@ def _sky(ax, pair: BinaryParameters) -> None:
     st.header(ax, "Star 2 in front of star 1")
 
 
-def _table(fig, pair: BinaryParameters) -> None:
+def _table(fig, pair: BinaryParameters, low: float) -> None:
     w, h = fig.get_size_inches()
-    left, columns, y = 4.98, (6.2, 7.02), 3.98
+    left, columns, y = 4.98, (6.2, 7.02), low + 3.98
 
     def write(x, text, **kw):
         fig.text(x / w, y / h, text, va="baseline", size=7.6, **kw)

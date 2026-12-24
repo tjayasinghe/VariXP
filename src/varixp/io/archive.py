@@ -16,10 +16,14 @@ import pandas as pd
 import requests
 
 from . import bulk, cache, local, schema
+from .schema import ArchiveError, NoConnection, source_number
+from .transfer import BROKEN
 
 DATALINK_URL = "https://gea.esac.esa.int/data-server/data"
 TAP_URL = "https://gea.esac.esa.int/tap-server/tap/sync"
 BUSY = {429, 502, 503, 504}
+OFFLINE = re.compile("NameResolution|Failed to resolve|getaddrinfo|ProxyError|unreachable")
+OFFLINE_TIME = 60.0  # s, how long to believe that this computer has no connection
 PATIENCE = 300.0  # s, how long to keep asking a busy server
 SHORT_PATIENCE = 45.0  # s, the same where another route exists or the answer is optional
 
@@ -38,8 +42,7 @@ SOURCE_COLUMNS = (
 )
 
 
-class ArchiveError(RuntimeError):
-    """The Gaia Archive could not answer. The message says what to try next."""
+_offline_until = 0.0  # so that one analysis does not find out about it six times
 
 
 # ------------------------------------------------------------------------------- requests
@@ -47,25 +50,43 @@ class ArchiveError(RuntimeError):
 
 def _ask(url: str, form: dict, patience: float | None = None) -> bytes:
     """POST until the Archive answers. A busy Archive drops connections, so keep trying."""
-    patience = PATIENCE if patience is None else patience
-    deadline = time.monotonic() + patience
+    global _offline_until
+    started = time.monotonic()
+    deadline = started + (PATIENCE if patience is None else patience)
+    if started < _offline_until:
+        raise NoConnection(NO_CONNECTION)
+    failed = 0
     while True:
+        left = max(deadline - time.monotonic(), 1.0)
         try:
-            reply = requests.post(url, data=form, timeout=(15, 90))
-        except (requests.ConnectionError, requests.Timeout) as error:
-            problem = f"it closed the connection ({type(error).__name__})"
+            reply = requests.post(url, data=form, timeout=(min(15, left), min(90, left)))
+        except BROKEN as error:
+            failed += bool(OFFLINE.search(f"{error!r}"))
+            if failed > 1:
+                _offline_until = time.monotonic() + OFFLINE_TIME
+                raise NoConnection(NO_CONNECTION) from error
+            late = isinstance(error, requests.Timeout)
+            problem = "it did not answer" if late else "it closed the connection"
         else:
             if reply.ok:
                 return reply.content
             problem = _error_text(reply)
             if reply.status_code not in BUSY:
                 raise ArchiveError(f"The Gaia Archive refused the request: {problem}")
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline - 2:
             raise ArchiveError(
-                f"The Gaia Archive is too busy: {problem}. I kept trying for {patience:.0f} s. "
-                'Try again later. For spectra or photometry, source="bulk" avoids the Archive.'
+                f"The Gaia Archive is too busy: {problem}. VariXP kept trying for "
+                f"{time.monotonic() - started:.0f} s. Try again later. For spectra or photometry, "
+                'source="bulk" avoids the Archive.'
             )
         time.sleep(2)
+
+
+NOT_DATA = "The Gaia Archive sent something that is not data, perhaps a notice. Try again later."
+NO_CONNECTION = (
+    "This computer cannot reach the Gaia Archive. Check the internet connection. Stars that were "
+    "downloaded before, and files of your own, work without one."
+)
 
 
 def _error_text(reply: requests.Response) -> str:
@@ -89,16 +110,22 @@ def datalink(
         "USE_ZIP_ALWAYS": "true",
     }
     content = _ask(DATALINK_URL, form, patience)
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        if not archive.namelist():
-            return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            if not archive.namelist():
+                return None
+    except zipfile.BadZipFile as error:
+        raise ArchiveError(NOT_DATA) from error
     return local.read_table(content, [source_id], required)
 
 
 def tap(query: str) -> pd.DataFrame:
     """Result of one ADQL query."""
     form = {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "QUERY": query}
-    return pd.read_csv(io.BytesIO(_ask(TAP_URL, form, SHORT_PATIENCE)))
+    content = _ask(TAP_URL, form, SHORT_PATIENCE)
+    if content.lstrip().startswith(b"<"):  # a web page, not a table without rows
+        raise ArchiveError(NOT_DATA)
+    return pd.read_csv(io.BytesIO(content))
 
 
 def _origin(source_id: int, retrieval_type: str) -> dict:
@@ -149,32 +176,62 @@ def fetch_photometry(source_id: int, source: str = "auto", refresh: bool = False
     ``source="bulk"`` avoids the Archive, covers all magnitudes and transfers up to 120 MB.
     ``"auto"`` uses a copy you already have, then the Archive, then the bulk files.
     """
-    source_id = int(source_id)
-    if source not in ("auto", "archive", "bulk"):
-        raise ValueError(f'source must be "auto", "archive" or "bulk", not {source!r}.')
-    patience = None
-    if source == "auto":
-        have = [
-            r
-            for r in ("archive", "bulk")
-            if cache.entry(r, f"{source_id}_photometry.parquet").exists()
-        ]
-        source, patience = (have[0] if have and not refresh else "archive"), SHORT_PATIENCE
-    path = cache.entry(source, f"{source_id}_photometry.parquet")
-    if refresh or not path.exists():
+    routes = {
+        route: lambda patience, route=route: _download_photometry(source_id, route, patience)
+        for route in ("archive", "bulk")
+    }
+    source_id = source_number(source_id)
+    frame = by_route(f"{source_id}_photometry.parquet", routes, source, refresh)
+    if FLAGS_FAILED in frame.attrs["rejected_by"]:
+        path = cache.entry("archive", f"{source_id}_photometry.parquet")
         try:
-            frame = _download_photometry(source_id, source, patience)
+            flags = _rejection_flags(source_id, SHORT_PATIENCE)
         except ArchiveError as error:
-            if patience is None:
-                raise
-            warnings.warn(f"{error} Reading ESA's bulk files instead.", stacklevel=2)
-            return fetch_photometry(source_id, "bulk", refresh)
-        cache.write_frame(frame, path)
-    return cache.read_frame(path)
+            warnings.warn(f"The photometry has no rejection flags. {error}", stacklevel=2)
+        else:
+            cache.write_frame(_with_flags(frame, flags), path)
+            frame = cache.read_frame(path)
+    return frame
+
+
+def by_route(name: str, routes: dict, source: str, refresh: bool = False) -> pd.DataFrame:
+    """One table from the Archive or the bulk files, whichever ``source`` asks for.
+
+    ``routes`` holds a function for each, which takes a patience in seconds. "auto" uses the copy
+    downloaded last, then the Archive, then the bulk files.
+    """
+    if source not in ("auto", *routes):
+        raise ValueError(f'source must be "auto", "archive" or "bulk", not {source!r}.')
+    paths = {route: cache.entry(route, name) for route in routes}
+
+    def get(route: str, patience: float | None = None, again: bool = refresh) -> pd.DataFrame:
+        def make() -> None:
+            cache.write_frame(routes[route](patience), paths[route])
+
+        return cache.keep(paths[route], make, cache.read_frame, again)
+
+    if source != "auto":
+        return get(source)
+    have = sorted((p.stat().st_mtime, route) for route, p in paths.items() if p.exists())
+    if have and not refresh:
+        return get(have[-1][1])
+    try:
+        return get("archive", SHORT_PATIENCE, True)
+    except NoConnection:
+        raise
+    except ArchiveError as error:
+        try:
+            frame = get("bulk", None, True)
+        except (KeyError, ArchiveError) as also:
+            raise ArchiveError(f"{error} {also.args[0]}") from also
+        warnings.warn(f"{error} VariXP read ESA's bulk files instead.", stacklevel=3)
+        return frame
+
+
+FLAGS_FAILED = "photometry only, flags failed"
 
 
 def _download_photometry(source_id: int, source: str, patience: float | None) -> pd.DataFrame:
-    flags, tests = None, ["photometry"]
     if source == "bulk":
         names = [f"{b}_{n}" for b in ("g", "bp", "rp") for n in _PHOTOMETRY]
         table, url = bulk.fetch_rows(
@@ -187,26 +244,32 @@ def _download_photometry(source_id: int, source: str, patience: float | None) ->
         origin = _origin(source_id, "EPOCH_PHOTOMETRY")
     if raw is None:
         raise KeyError(f"Gaia DR4 has no epoch photometry for source {source_id}.")
-    if source == "archive":
-        try:
-            flags = datalink(source_id, "EPOCH_FLAGS_VARI", "g_rfov_ccd_used", patience)
-        except ArchiveError as error:
-            warnings.warn(
-                f"Photometry was downloaded without the variability rejection flags. {error} "
-                "Use refresh=True to try again.",
-                stacklevel=3,
-            )
-        if flags is not None:
-            tests.append("variability")
-    frame = tidy_photometry(raw, flags)
-    frame.attrs = {"provenance": origin, "rejected_by": tests}
+    frame = tidy_photometry(raw)
+    waiting = [FLAGS_FAILED] if source == "archive" else []
+    frame.attrs = {"provenance": origin, "rejected_by": ["photometry", *waiting]}
+    return frame
+
+
+def _rejection_flags(source_id: int, patience: float | None) -> pd.DataFrame | None:
+    return datalink(source_id, "EPOCH_FLAGS_VARI", "g_rfov_ccd_used", patience)
+
+
+def _with_flags(frame: pd.DataFrame, flags: pd.DataFrame | None) -> pd.DataFrame:
+    """The photometry, also rejecting what the variability analysis left out."""
+    frame = frame.copy()
+    frame.attrs["rejected_by"] = ["photometry"]
+    if flags is not None:
+        frame.attrs["rejected_by"].append("variability")
+        for band in ("g", "bp", "rp"):
+            unused = flags["transit_id"][~_used(flags, band)]
+            frame.loc[(frame["band"] == band) & frame["transit_id"].isin(unused), "rejected"] = True
     return frame
 
 
 _PHOTOMETRY = {"obs_time": "time", "flux": "flux", "flux_error": "flux_error", "mag": "mag"}
 
 
-def tidy_photometry(raw: pd.DataFrame, flags: pd.DataFrame | None = None) -> pd.DataFrame:
+def tidy_photometry(raw: pd.DataFrame) -> pd.DataFrame:
     """One row per transit and band from the wide ``EPOCH_PHOTOMETRY`` table."""
     parts = []
     for band in ("g", "bp", "rp"):
@@ -217,9 +280,6 @@ def tidy_photometry(raw: pd.DataFrame, flags: pd.DataFrame | None = None) -> pd.
             single = values if short == "time" else values.astype("float32")
             part[short] = single.astype("float64")
         part["rejected"] = part["flux"].isna()
-        if flags is not None:
-            unused = set(flags["transit_id"][~_used(flags, band)])
-            part["rejected"] |= part["transit_id"].isin(unused)
         parts.append(part)
     return pd.concat(parts).sort_values(["transit_id"], kind="stable", ignore_index=True)
 
@@ -238,7 +298,7 @@ def fetch_source(source_id: int, refresh: bool = False) -> dict:
 
     Keys are the catalogue's column names. Missing values are NaN.
     """
-    source_id = int(source_id)
+    source_id = source_number(source_id)
 
     def download() -> dict:
         columns = ", ".join(SOURCE_COLUMNS)
@@ -257,10 +317,12 @@ def fetch_source(source_id: int, refresh: bool = False) -> dict:
     return found
 
 
-_INFRARED = """SELECT {columns} FROM gaiadr4.dr3_neighbourhood AS n
-JOIN gaiadr3.{match} AS x ON x.source_id = n.dr3_source_id
-JOIN gaiadr1.{table} AS t ON t.designation = x.original_ext_source_id
-WHERE n.source_id = {source_id} ORDER BY n.angular_distance"""
+# In steps, because the Archive gives up on one query that joins all of it.
+_IN_DR3 = """SELECT dr3_source_id, angular_distance FROM gaiadr4.dr3_neighbourhood
+WHERE source_id = {source_id} ORDER BY angular_distance"""
+_INFRARED = """SELECT {columns} FROM gaiadr3.{match} AS x
+JOIN gaiadr1.{table} AS t ON t.designation = x.original_ext_source_id WHERE x.source_id = {dr3}"""
+SAME_STAR = 300.0  # mas, between the positions of one star in DR3 and DR4
 _SURVEYS = (  # crossmatch, table, acceptable quality flags, {filter: (magnitude, error)}
     (
         "tmass_psc_xsc_best_neighbour",
@@ -280,21 +342,24 @@ _SURVEYS = (  # crossmatch, table, acceptable quality flags, {filter: (magnitude
 def fetch_infrared(source_id: int, refresh: bool = False) -> dict[str, list[float]]:
     """2MASS and WISE photometry: ``{"J": [magnitude, error], ...}``, only good measurements.
 
-    Uses ESA's DR3 crossmatches, because DR4 has none. Empty if there is no match.
+    Uses ESA's crossmatches for the same star in DR3, because DR4 has none. Empty if there is no
+    match.
     """
-    source_id = int(source_id)
+    source_id = source_number(source_id)
 
-    def survey(match: str, table: str, good: str, filters: dict) -> dict[str, list[float]]:
+    def survey(
+        dr3: int, match: str, table: str, good: str, filters: dict
+    ) -> dict[str, list[float]]:
         columns = [f"t.{name}" for pair in filters.values() for name in pair]
         wise = "t.cc_flags" if match.startswith("allwise") else "'0000' AS cc_flags"
         query = _INFRARED.format(
             columns=", ".join([*columns, "t.ph_qual", wise]),
             match=match,
             table=table,
-            source_id=source_id,
+            dr3=dr3,
         )
         found, out = tap(query), {}
-        if found.empty:
+        if found.empty or pd.isna(found["ph_qual"].iloc[0]):
             return out
         row = found.iloc[0]
         flags = str(row["cc_flags"]).zfill(4)  # a CSV reader may turn "0000" into 0
@@ -305,11 +370,15 @@ def fetch_infrared(source_id: int, refresh: bool = False) -> dict[str, list[floa
         return out
 
     def download() -> dict[str, list[float]]:
+        near = tap(_IN_DR3.format(source_id=source_id))  # other stars too, so distance matters
+        if near.empty or not near["angular_distance"].iloc[0] < SAME_STAR:
+            return {}
+        dr3 = int(near["dr3_source_id"].iloc[0])
         with ThreadPoolExecutor(len(_SURVEYS)) as pool:
-            parts = list(pool.map(lambda survey_: survey(*survey_), _SURVEYS))
+            parts = list(pool.map(lambda survey_: survey(dr3, *survey_), _SURVEYS))
         return {name: value for part in parts for name, value in part.items()}
 
-    return _cached_json(f"{source_id}_infrared.json", download, refresh)
+    return _cached_json(f"{source_id}_2mass_wise.json", download, refresh)
 
 
 ESA_PARAMETERS = {
@@ -325,7 +394,7 @@ ESA_PARAMETERS = {
 
 def fetch_esa_parameters(source_id: int, refresh: bool = False) -> dict[str, float]:
     """ESA's own parameters from ``gaiadr4.ap_xp``, to compare with. Empty if there are none."""
-    source_id = int(source_id)
+    source_id = source_number(source_id)
 
     def download() -> dict[str, float]:
         columns = ", ".join(ESA_PARAMETERS.values())
@@ -353,7 +422,7 @@ def fetch_variability(source_id: int, refresh: bool = False) -> list[dict]:
 
     Tables with a period come first. Tables that only hold classifier inputs are left out.
     """
-    source_id = int(source_id)
+    source_id = source_number(source_id)
 
     def download() -> list[dict]:
         flags = ", ".join(f"in_{table}" for table in _TABLES)
@@ -367,10 +436,12 @@ def fetch_variability(source_id: int, refresh: bool = False) -> list[dict]:
 
 def _cached_json(name: str, download, refresh: bool):
     path = cache.entry("archive", name)
-    if refresh or not path.exists():
+
+    def make() -> None:
         text = json.dumps(download())
-        cache.replace(path, lambda temporary: temporary.write_text(text))
-    return json.loads(path.read_text())
+        cache.replace(path, lambda temporary: temporary.write_text(text, "utf-8"))
+
+    return cache.keep(path, make, lambda p: json.loads(p.read_text("utf-8")), refresh)
 
 
 def _true(frame: pd.DataFrame, name: str) -> bool:

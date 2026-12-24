@@ -42,7 +42,21 @@ class InfraredData:
     @classmethod
     def from_magnitudes(cls, magnitudes: dict[str, tuple[float, float]]) -> InfraredData | None:
         """``{"J": (magnitude, error), ...}``. Missing values are skipped."""
-        good = {k: v for k, v in magnitudes.items() if np.all(np.isfinite(np.array(v, float)))}
+        good = {}
+        for name, pair in magnitudes.items():
+            name = "Ks" if name == "K" else name
+            if name not in ZERO_FLUX:
+                raise ValueError(
+                    f"infrared has no filter {name!r}. Choose from {', '.join(ZERO_FLUX)}."
+                )
+            try:
+                mag, error = (float(x) for x in pair)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"infrared[{name!r}] must be (magnitude, error), not {pair!r}."
+                ) from None
+            if np.isfinite(mag + error):
+                good[name] = mag, max(error, 0.0)
         if not good:
             return None
         mag, error = np.array(list(good.values()), float).T

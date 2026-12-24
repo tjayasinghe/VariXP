@@ -11,6 +11,15 @@ from .core import BANDS, NO_GATE, BandSpectrum, QualityReport, SteadySpectrum, v
 MANY_MASKED = 4  # samples masked in one transit before it counts as masked
 VARIABLE = 0.15  # range of raw log brightness (5th to 95th percentile) worth testing masks against
 P_LIMIT = 0.01
+BRIGHT = (
+    "The star is so bright that Gaia shortened most exposures. Calibrated spectra of such stars "
+    "show a false spike of 10% or more near 640 nm, where BP hands over to RP."
+)
+
+
+def is_bright(gates) -> bool:
+    """Whether most transits are gated: exposed for a shorter time, because the star is bright."""
+    return len(gates) > 0 and bool(np.mean(np.asarray(gates) < NO_GATE.gate) > 0.5)
 
 
 def quality_report(spectra: list[BandSpectrum], steady: SteadySpectrum) -> QualityReport:
@@ -81,11 +90,8 @@ def _warnings(table: pd.DataFrame) -> list[str]:
             "Charge injections or particle hits that DR4 does not flag were masked in "
             f"{_count(hit, 'spectrum', 'spectra')}."
         )
-    if len(used) and (used.gate < NO_GATE.gate).mean() > 0.5:
-        out.append(
-            "Most transits are gated because the star is bright. Calibrated spectra of such stars "
-            "show a false spike of about 10% near 640 nm, where BP hands over to RP."
-        )
+    if is_bright(used.gate):
+        out.append(BRIGHT)
     for band in BANDS:
         out += _band_warnings(used[used.band == band], band)
     return out

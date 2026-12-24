@@ -12,6 +12,7 @@ One row per transit, sorted by ``source_id`` and ``transit_id``, ``DATAMODEL_GAI
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import numpy as np
@@ -42,6 +43,38 @@ MEAN_COLUMNS = ("coefficients", "coefficient_errors", "coefficient_correlations"
 MASKS = tuple(f"{b}_masked_samples" for b in BANDS)
 
 _MISSING = {"", "null", "none", "nan", "--"}
+_NUMBER = re.compile(r"\s*(?:gaia\s*dr4\s*)?(\d{1,20})\s*", re.IGNORECASE)
+
+
+class ArchiveError(OSError):
+    """ESA's servers could not answer. The message says what to try next."""
+
+
+class NoConnection(ArchiveError):
+    """This computer has no internet connection, so no other server will answer either."""
+
+
+def source_number(value) -> int:
+    """A DR4 ``source_id`` as an integer, from a number or from text such as "Gaia DR4 123456".
+
+    Floating-point numbers are refused. They cannot hold all 19 digits, and the wrong last digits
+    often name another real star.
+    """
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        value = value[()]
+    if isinstance(value, (float, np.floating)):
+        raise ValueError(
+            f"{value!r} is a floating-point number, which cannot hold all digits of a Gaia number. "
+            "Read the column as 64-bit integers or as text. In a loop over a pandas table, use "
+            "itertuples(), because iterrows() turns integers into floats."
+        )
+    if isinstance(value, str) and (match := _NUMBER.fullmatch(value)):
+        value = int(match.group(1))
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"{value!r} is not a star. Pass its Gaia DR4 source_id.")
+    if not 0 < int(value) < 2**63:
+        raise ValueError(f"{value} is not a Gaia DR4 source_id: those have up to 19 digits.")
+    return int(value)
 
 
 def provenance(route: str, where: str) -> dict:

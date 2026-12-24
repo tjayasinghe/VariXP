@@ -4,9 +4,6 @@ import gzip
 import hashlib
 import time
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from threading import Thread
 from types import SimpleNamespace
 
 import h5py
@@ -17,12 +14,14 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy_healpix import HEALPix
+from servers import file_server
 
 import varixp as vx
 from varixp.cli import main
+from varixp.io import transfer
+from varixp.samples import FOLDER
 from varixp.sed import dustmap, extinction_curve, map_extinction
 
-DATA = Path(__file__).parent / "data"
 N_SIDE = 4
 SIMPLE = {
     "b_lim": 30.0,
@@ -67,6 +66,12 @@ def test_dust_along_one_line_of_sight():
     assert np.all(np.diff(steps) >= 0)
 
 
+def test_a_damaged_map_says_which_file_and_what_to_do(one_cloud):
+    one_cloud.write_bytes(b"not a map")
+    with pytest.raises(dustmap.NoDustMap, match=r"is damaged\. Run `varixp dust-map --download`"):
+        dustmap.reddening(10.0, 20.0, 1.0)
+
+
 def test_scatter_depends_on_distance():
     s = {name: np.full(4, value) for name, value in SIMPLE.items()}
     found = dustmap._scatter(s, np.array([0.5, 1.5, 3.0, 6.0]))
@@ -95,9 +100,39 @@ def test_extinction_of_a_star(one_cloud):
     assert 0.02 * 3 < behind.error < 0.12
     assert not behind.beyond
     assert map_extinction(10, 20, (10.0, 0.01)).value == pytest.approx(0, abs=1e-6)
-    inside = [map_extinction(10, 20, (2.0, error)).error for error in (0.001, 0.2)]
+    inside = [map_extinction(10, 20, (2.0, error)).error for error in (0.001, 0.15)]
     assert inside[1] > 2 * inside[0]  # the distance says how much of the cloud is in front
-    assert map_extinction(10, 20, (0.1, 0.001)).beyond
+
+
+def test_beyond_the_map_only_missing_dust_matters(no_dust_map):
+    """The last star of this map is at 5 kpc."""
+    far, near = (0.1, 0.001), (1.0, 0.01)
+    dustmap.write_map(lambda: [table(**CLOUD)], no_dust_map)
+    assert not map_extinction(10, 20, far).beyond  # nothing but the one cloud
+    disc = table(h=3.0, diffuse_dust_rho=0.1, **CLOUD)
+    dustmap.write_map(lambda: [disc], no_dust_map)
+    assert map_extinction(10, 20, far).beyond
+    assert not map_extinction(10, 20, near).beyond
+    assert map_extinction(10, 20, (0.1, 0.1)).beyond  # it may be anywhere
+
+
+def test_poor_parallax_averages_over_the_distances_it_allows(one_cloud):
+    behind = map_extinction(10, 20, (1.0, 0.01))
+    far, close = map_extinction(10, 20, (0.05, 0.1)), map_extinction(10, 20, (2.0, 1.0))
+    assert far.value == pytest.approx(behind.value, rel=0.01) and not far.beyond
+    assert far.error < 1.5 * behind.error  # no matter where it is, all the dust is in front
+    assert 0.6 * behind.value < close.value < behind.value
+    assert close.error > 2 * behind.error
+    assert map_extinction(10, 20, (-0.3, 0.1)).value == pytest.approx(behind.value, rel=0.01)
+
+
+def test_average_ends_where_the_parallax_ends(no_dust_map):
+    """It once ran to 100 kpc for every parallax below 10 times its error."""
+    dustmap.write_map(lambda: [table(h=3.0, diffuse_dust_rho=0.1, **CLOUD)], no_dust_map)
+    better, worse = (map_extinction(10, 5, (1.0, error)) for error in (0.099, 0.101))
+    assert worse.value == pytest.approx(better.value, rel=0.05)
+    assert worse.error == pytest.approx(better.error, rel=0.4)
+    assert not worse.beyond  # this map ends at 5 kpc, and the star is within 1.3 kpc
 
 
 def test_source_id_holds_the_position():
@@ -119,6 +154,9 @@ def packed(tmp_path, monkeypatch):
 
 
 def test_download_is_checked_and_packed(no_dust_map, packed, monkeypatch):
+    killed = no_dust_map.with_name(f"{dustmap.WORK}1")  # left by a process that was stopped
+    killed.mkdir()
+    (killed / dustmap.NAME).write_text("half a map")
     assert vx.download_dust_map(packed) == no_dust_map
     assert dustmap.reddening(10, 20, 1.0)[0] == pytest.approx(0.2, abs=1e-6)
     vx.download_dust_map(packed)  # again, over a map that was in use
@@ -134,26 +172,12 @@ def test_download_is_checked_and_packed(no_dust_map, packed, monkeypatch):
 
 
 def test_broken_download_goes_on_where_it_stopped(no_dust_map, packed, monkeypatch):
-    whole, asked = packed.read_bytes(), []
-    monkeypatch.setattr(dustmap, "BLOCK", 64)
-
-    class Server(BaseHTTPRequestHandler):
-        def do_GET(self):
-            asked.append(self.headers["Range"])
-            start = int(asked[-1][6:-1]) if asked[-1] else 0
-            self.send_response(206 if start else 200)
-            self.send_header("Content-Length", str(len(whole) - start))
-            self.end_headers()
-            self.wfile.write(whole[start:] if start else whole[: len(whole) // 2])
-
-        def log_message(self, *args):
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
-        Thread(target=server.serve_forever, daemon=True).start()
-        vx.download_dust_map(f"http://127.0.0.1:{server.server_port}/map")
-        server.shutdown()
-    assert len(asked) == 2 and asked[0] is None and asked[1].startswith("bytes=")
+    asked = []
+    monkeypatch.setattr(transfer, "WAIT", 0)
+    monkeypatch.setattr(transfer, "BLOCK", 64)
+    with file_server(packed.read_bytes(), asked, breaks=2) as url:
+        vx.download_dust_map(url)
+    assert len(asked) == 3 and asked[0] is None and asked[1].startswith("bytes=")
     assert dustmap.reddening(10, 20, 1.0)[0] == pytest.approx(0.2, abs=1e-6)
 
 
@@ -166,19 +190,16 @@ def test_first_lookup_sets_up_the_map_once(no_dust_map, monkeypatch, capsys):
         dustmap.write_map(lambda: [table(**CLOUD)], no_dust_map)
 
     monkeypatch.setattr(dustmap, "download_dust_map", download)
-    killed = no_dust_map.with_name(f"{dustmap.WORK}1")
-    killed.mkdir()
-    (killed / dustmap.NAME).write_text("half a map")
     with ThreadPoolExecutor(4) as pool:  # as when many stars are fitted side by side
         found = list(pool.map(lambda _: map_extinction(10, 20, (1.0, 0.01)), range(4)))
-    assert len(downloads) == 1 and len(set(found)) == 1 and not killed.exists()
+    assert len(downloads) == 1 and len(set(found)) == 1
     assert "421 MB" in capsys.readouterr().err
 
 
 @pytest.fixture
 def asked(monkeypatch):
     """A star whose fit only reports which extinction it was given."""
-    star = vx.Source(vx.io.read_epochs(DATA / "quiet.parquet"), use_archive=False)
+    star = vx.Source(vx.io.read_epochs(FOLDER / "quiet_star_spectra.parquet"), use_archive=False)
     seen = SimpleNamespace(star=star, a0=0.6)
 
     class Fitted(dict):
@@ -203,13 +224,16 @@ def test_fit_uses_the_map_unless_told_otherwise(one_cloud, asked):
     assert asked.extinction is None
     star.parameters(parallax=near, extinction=(0.3, 0.1))
     assert asked.extinction == (0.3, 0.1)
-    star.parameters()  # no parallax, so no distance
+    star.parameters(parallax=(0.1, 0.1))
+    assert asked.extinction == star.dust_map((0.1, 0.1))
+    star.parameters()  # no parallax at all
     assert asked.extinction is None
     with pytest.raises(ValueError, match="extinction"):
         star.parameters(parallax=near, extinction="sfd")
 
 
 def test_map_that_does_not_help_is_reported(one_cloud, asked):
+    dustmap.write_map(lambda: [table(h=3.0, diffuse_dust_rho=0.1, **CLOUD)], one_cloud)
     far = asked.star.parameters(parallax=(0.1, 0.001))
     assert asked.extinction is None and far.dust_map is None
     assert "lower limit" in far.warnings[0]
@@ -222,13 +246,13 @@ def test_without_a_map_the_spectrum_decides(asked, monkeypatch):
 
     def fail():
         tries.append(1)
-        raise requests.ConnectionError("a long story")
+        raise transfer.ArchiveError("the download broke off")
 
     monkeypatch.setattr(dustmap, "download_dust_map", fail)
     for _ in range(2):  # the second star does not wait for another download
         found = asked.star.parameters(parallax=(1.0, 0.01))
         assert asked.extinction is None and found.dust_map is None
-        assert "the download failed" in found.warnings[0]
+        assert "the download broke off" in found.warnings[0]
         assert "spectrum alone" in found.warnings[0]
     assert len(tries) == 1
     with pytest.raises(OSError, match="could not be set up"):

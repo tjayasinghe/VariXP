@@ -1,0 +1,21 @@
+/* Small changes to Furo. Colours come from the logo: Gaia's blue and red photometers. */
+.sidebar-logo { max-width: 170px; margin: 0.5rem auto 0.25rem; }
+
+.hero { margin: 0 0 1.5rem; }
+.hero img { width: 100%; height: auto; border-radius: 6px; }
+.lead p { font-size: 1.2rem; line-height: 1.55; max-width: 38em; }
+
+/* Still figures come in a light and a dark version. Films are drawn on white. */
+article img[src*="_images"] { border-radius: 6px; }
+body[data-theme="dark"] article img[src$=".gif"] { background: #fff; padding: 6px; }
+@media (prefers-color-scheme: dark) {
+  body:not([data-theme="light"]) article img[src$=".gif"] { background: #fff; padding: 6px; }
+}
+
+.sd-card { border: 1px solid var(--color-background-border); box-shadow: none !important; }
+.sd-card .sd-card-title { font-weight: 650; }
+.sd-card-img-top { padding: 8px; aspect-ratio: 16 / 9; object-fit: cover;
+  object-position: top left; }
+
+table.docutils { font-size: 0.9rem; }
+table.docutils td, table.docutils th { vertical-align: top; }

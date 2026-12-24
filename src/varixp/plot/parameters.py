@@ -15,7 +15,7 @@ from ..sed.cycle import CycleParameters
 from ..sed.dust import extinction_curve
 from ..sed.fit import StarModel, StarParameters
 from . import style as st
-from .figures import _credit, _dress_x, _limits, _place, _x
+from .figures import _credit, _dress_x, _limits, _notes, _place, _write_notes, _x
 
 OBSERVED, MODEL = st.BLUE, st.ORANGE
 SUN = r"$_\odot$"
@@ -37,18 +37,20 @@ def plot_parameters(star: StarParameters, esa: dict | None = None):
     """
     esa = esa or {}
     with st.style(8.5):
-        fig = plt.figure(figsize=(st.WIDTHS["double"], 4.7))
+        notes, low = _notes(star.warnings, 6.3)
+        fig = plt.figure(figsize=(st.WIDTHS["double"], 4.7 + low))
         spectrum, misfit, joint = (
             fig.add_axes([0.1, 0.1, 0.5, 0.5], label=str(k)) for k in range(3)
         )
         handles = _spectrum(spectrum, misfit, star)
         _joint(joint, star, esa)
-        _place(misfit, 0.68, 0.5, 3.75, 0.85)
-        _place(spectrum, 0.68, 1.45, 3.75, 2.55)
-        _place(joint, 5.1, 2.35, 1.9, 1.65)
+        _place(misfit, 0.68, low + 0.5, 3.75, 0.85)
+        _place(spectrum, 0.68, low + 1.45, 3.75, 2.55)
+        _place(joint, 5.1, low + 2.35, 1.9, 1.65)
         st.header(spectrum, "Spectrum and best model", handles)
         st.header(joint, "Temperature and dust")
-        _table(fig, star, esa)
+        _table(fig, star, esa, low)
+        _write_notes(fig, notes, low)
         _credit(fig)
     return fig
 
@@ -56,7 +58,7 @@ def plot_parameters(star: StarParameters, esa: dict | None = None):
 def _spectrum(ax, below, star: StarParameters) -> list:
     model = StarModel(star.data, infrared=star.infrared, rv=star.rv, grid=star.grid)
     p = star.best[None]
-    flux = model.flux(p, extend=True)[0]
+    flux = model.flux(p)[0]
     w = default_wavelength()
     bases = calibrated_bases(w)
     seen = star.data.coefficients @ bases
@@ -164,9 +166,9 @@ def _joint(ax, star: StarParameters, esa: dict) -> None:
     ax.set(xlabel="Temperature (K)", ylabel="Extinction A₀ (mag)")
 
 
-def _table(fig, star: StarParameters, esa: dict) -> None:
+def _table(fig, star: StarParameters, esa: dict, low: float) -> None:
     w, h = fig.get_size_inches()
-    y = 1.62
+    y = low + 1.62
     columns = (4.62, 6.38, 7.0)
 
     def write(x, text, **kw):
@@ -205,8 +207,9 @@ def plot_cycle(cycle: CycleParameters):
     basis = cycle.fit.timebasis
     x = _x(basis, cycle.coordinate)
     with st.style(8.5):
+        notes, low = _notes(cycle.warnings, 3.7)
         tall, gap = 1.15, 0.14
-        height = 0.5 + len(panels) * (tall + gap) + 0.4
+        height = low + 0.5 + len(panels) * (tall + gap) + 0.4
         fig, axes = plt.subplots(len(panels), 1, figsize=(4.6, height), sharex=True)
         for k, (ax, (label, total, shape)) in enumerate(zip(axes, panels, strict=True)):
             st.dress(ax)
@@ -217,10 +220,10 @@ def plot_cycle(cycle: CycleParameters):
             st.hover(line, label.replace(SUN, "☉"))
             ax.set_ylabel(label)
             ax.yaxis.set_major_locator(st.ticks(4))
-            _place(ax, 0.72, 0.5 + (len(panels) - 1 - k) * (tall + gap), 3.7, tall)
+            _place(ax, 0.72, low + 0.5 + (len(panels) - 1 - k) * (tall + gap), 3.7, tall)
             _dress_x(ax, basis, _limits(basis, cycle.coordinate))
             if k < len(panels) - 1:
-                ax.set_xlabel("")
+                ax.xaxis.label.set_visible(False)  # the report still reads it
                 ax.tick_params(labelbottom=False)
         fig.align_ylabels(axes)
         handles = [
@@ -229,5 +232,6 @@ def plot_cycle(cycle: CycleParameters):
         ]
         title = "Temperature and radius through the " + ("cycle" if basis.periodic else "years")
         st.header(axes[0], title, handles, not cycle.fit.verdict.supported)
+        _write_notes(fig, notes, low, 0.72)
         _credit(fig)
     return fig

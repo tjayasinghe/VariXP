@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -44,22 +45,29 @@ class Response:
 def response() -> Response:
     """Gaia's response. The first call takes about 30 s, then it is read from the cache."""
     path = cache.entry("models", f"xp_response_{RELEASE}_gaiaxpy{gaiaxpy.__version__}.npz")
-    if not path.exists():
-        with ThreadPoolExecutor(2) as pool:
-            parts = dict(zip(BANDS, pool.map(_ensemble, BANDS), strict=True))
-        n = {band: len(parts[band][0]) for band in BANDS}
-        modes = np.zeros((2 * N_MODES, sum(n.values()), len(OPTICAL)), np.float32)
-        modes[:N_MODES, : n["bp"]] = parts["bp"][1]
-        modes[N_MODES:, n["bp"] :] = parts["rp"][1]
-        matrix = np.vstack([parts[band][0] for band in BANDS])
+    return cache.keep(path, lambda: _build(path), _read)
 
-        def write(temporary) -> None:
-            with temporary.open("wb") as file:
-                np.savez(file, matrix=matrix, modes=modes)
 
-        cache.replace(path, write)
-    with np.load(path) as data:
-        return Response(data["matrix"], data["modes"].astype(float))
+def _build(path) -> None:
+    print("VariXP: building Gaia's response, about 30 s, once.", file=sys.stderr)
+    with ThreadPoolExecutor(2) as pool:
+        parts = dict(zip(BANDS, pool.map(_ensemble, BANDS), strict=True))
+    n = {band: len(parts[band][0]) for band in BANDS}
+    modes = np.zeros((2 * N_MODES, sum(n.values()), len(OPTICAL)), np.float32)
+    modes[:N_MODES, : n["bp"]] = parts["bp"][1]
+    modes[N_MODES:, n["bp"] :] = parts["rp"][1]
+    matrix = np.vstack([parts[band][0] for band in BANDS])
+
+    def write(temporary) -> None:
+        with temporary.open("wb") as file:
+            np.savez(file, matrix=matrix, modes=modes)
+
+    cache.replace(path, write)
+
+
+def _read(path) -> Response:
+    data = cache.read_arrays(path)
+    return Response(data["matrix"], data["modes"].astype(float))
 
 
 def _ensemble(band: str) -> tuple[np.ndarray, np.ndarray]:
