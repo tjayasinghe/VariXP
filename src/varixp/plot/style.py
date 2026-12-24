@@ -295,7 +295,7 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
             labelspacing=0.3,
         )
         drawn.append(legend)
-        y += rows * 1.3 * size + 6
+        y += max(rows * 1.3 * size, _height(legend)) + 6
     if unsupported:
         lines = wrap(UNSUPPORTED, width - 0.1, size, "bold")
         label = ax.annotate(
@@ -313,7 +313,7 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
         )
         label.set_gid("unsupported")
         drawn.append(label)
-        y += len(lines) * 1.35 * size + 8
+        y += max(len(lines) * 1.35 * size, _height(label)) + 8
     lines = wrap(title, width, size + 1, "bold")
     heading = ax.annotate(
         "\n".join(lines),
@@ -327,7 +327,12 @@ def header(ax, title: str, handles=(), unsupported: bool = False, strip: float =
         annotation_clip=False,
     )
     drawn.append(heading)
-    return (y + len(lines) * 1.35 * (size + 1)) / 72
+    return (y + max(len(lines) * 1.35 * (size + 1), _height(heading))) / 72
+
+
+def _height(artist) -> float:
+    """Height in points as drawn. Some fonts, such as Helvetica Neue, have tall lines."""
+    return 72 * artist.get_window_extent().height / artist.get_figure(root=True).dpi
 
 
 def hover(artist, label: str, data=None) -> None:

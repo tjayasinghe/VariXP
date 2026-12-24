@@ -16,6 +16,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from fontTools.ttLib import TTFont
+from matplotlib import get_data_path
+from matplotlib.font_manager import fontManager
 from matplotlib.text import Text
 from PIL import Image
 
@@ -368,6 +371,33 @@ def test_words_never_overlap_in_one_column(name):
         if kind not in ("quality", "dashboard"):
             assert fig.get_figwidth() == 3.5
         check_text(fig)
+
+
+@pytest.fixture
+def tall_font(tmp_path, monkeypatch):
+    """A font whose lines are 1.25 times its size, as in Helvetica Neue on a Mac."""
+    font = TTFont(get_data_path() + "/fonts/ttf/DejaVuSans.ttf")
+    up, down = (round(x * font["head"].unitsPerEm) for x in (1.0, -0.25))
+    font["OS/2"].sTypoAscender, font["OS/2"].sTypoDescender, font["OS/2"].sTypoLineGap = up, down, 0
+    font["hhea"].ascent, font["hhea"].descent, font["hhea"].lineGap = up, down, 0
+    for record in font["name"].names:
+        if record.nameID in (1, 4, 16):
+            record.string = "Tall Sans"
+    font.save(tmp_path / "tall.ttf")
+    monkeypatch.setattr(fontManager, "ttflist", list(fontManager.ttflist))
+    fontManager.addfont(tmp_path / "tall.ttf")
+    monkeypatch.setattr(st, "fonts", lambda: ("Tall Sans", "DejaVu Sans"))
+    st.text_width.cache_clear()
+    yield
+    st.text_width.cache_clear()
+
+
+@pytest.mark.parametrize("width", ["single", "double"])
+@pytest.mark.parametrize("name", ["unsupported", "many"])
+def test_words_never_overlap_in_a_font_with_tall_lines(name, width, tall_font):
+    for kind, fig in draw_all(name, width=width).items():
+        if (name, width, kind) != ("many", "single", "depth"):  # one label is too long for it
+            check_text(fig)
 
 
 def test_periodogram_marks_best_period():

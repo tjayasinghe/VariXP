@@ -745,6 +745,7 @@ def plot_verdict(verdict: Verdict, ax=None, *, width: str = "double"):
         handles = _verdict(ax, verdict)
         if width == "single":
             ax.set_xlabel("Held-out gain per sample")
+            ax.xaxis.set_major_locator(st.ticks(4))
         _finish(
             fig,
             ax,
