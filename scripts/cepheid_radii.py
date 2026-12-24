@@ -1,11 +1,11 @@
 """Test VariXP's radii on 65 classical Cepheids, whose radii follow from their periods.
 
-    python scripts/cepheid_radii.py [--stars N] [--figure cepheid_radii.png]
+    python scripts/cepheid_radii.py [--stars N] [--dust map|spectrum] [--figure cepheid_radii.png]
 
 The stars, in ``cepheids.csv``, are fundamental-mode Cepheids of Gaia DR4 with periods of 3 to 45
 days and parallaxes better than 4%: 8 in each of 8 period bins, picked at random, and the Cepheid of
-``benchmarks.py``. Parallaxes include ESA's correction. The first run reads about 6 GB from ESA's
-bulk files.
+``benchmarks.py``. Parallaxes include ESA's correction. By default the fit uses VariXP's dust map,
+where it reaches far enough. The first run reads about 6 GB from ESA's bulk files.
 """
 
 import argparse
@@ -18,7 +18,8 @@ import pandas as pd
 
 import varixp as vx
 from varixp.plot import style as st
-from varixp.sed import CoefficientData, InfraredData, fit_star, load_grid
+from varixp.sed import CoefficientData, InfraredData, fit_star, load_grid, map_extinction
+from varixp.sed.dustmap import download_dust_map, dust_map_path, position
 from varixp.sed.response import response
 
 # Zero point at 1 day and slope of log(radius) against log(period), from pulsation parallaxes and
@@ -47,11 +48,13 @@ def download(source_id):
 
 
 def fit(job):
-    parallax, (spectrum, infrared) = job
+    source_id, parallax, (spectrum, infrared), use_map = job
+    dust = map_extinction(*position(source_id), parallax) if use_map else None
     star = fit_star(
         CoefficientData.from_esa(spectrum),
         parallax,
         InfraredData.from_magnitudes(infrared),
+        None if dust is None or dust.beyond else dust,
         n_steps=600,
     )
     names = ("teff", "a0", "radius", "distance")
@@ -127,15 +130,21 @@ def figure(stars, line, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--stars", type=int, help="use only the first N")
+    parser.add_argument("--dust", choices=("map", "spectrum"), default="map")
+    parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--figure", type=Path, default=Path("cepheid_radii.png"))
     args = parser.parse_args()
+    if args.dust == "map" and not dust_map_path().is_file():
+        download_dust_map()
     stars = pd.read_csv(Path(__file__).with_name("cepheids.csv")).head(args.stars or None)
     load_grid(), response()  # once, before the processes start
     with ThreadPoolExecutor(3) as pool:
         inputs = list(pool.map(download, stars.source_id))
     parallax = zip(stars.parallax, stars.parallax_error, strict=True)
-    with ProcessPoolExecutor(12) as pool:
-        results = list(pool.map(fit, zip(parallax, inputs, strict=True)))
+    use_map = [args.dust == "map"] * len(stars)
+    with ProcessPoolExecutor(args.workers) as pool:
+        jobs = zip(stars.source_id, parallax, inputs, use_map, strict=True)
+        results = list(pool.map(fit, jobs))
     stars = stars.join(pd.DataFrame(results))
     brightness = stars.g_mag - 1.9 * stars.bp_rp  # free of dust
     x = np.log10(stars.period) - 1

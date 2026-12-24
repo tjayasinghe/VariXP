@@ -62,7 +62,8 @@ Temperature, extinction, radius and luminosity come from model atmospheres:
 ```python
 found = star.parameters()  # ESA's mean spectrum, 2MASS and WISE, the parallax
 found["teff"], found.summary["radius"]  # median, and (median, low, high) at 68%
-star.parameters(extinction=(0.31, 0.05))  # A0 from a dust map: the best way to a better answer
+star.dust_map()  # A0 at this star's distance, from the 3D dust map (below)
+star.parameters(extinction=(0.31, 0.05))  # or your own A0; None leaves it to the spectrum
 star.esa_parameters  # ESA's own values, to compare
 
 cycle = result.parameters(found)  # temperature and radius through the cycle
@@ -72,11 +73,23 @@ vx.plot.plot_cycle(cycle)
 
 The first call downloads the model atmospheres (43 MB) from STScI.
 
+Dust is hard to tell from temperature in a spectrum, so VariXP takes it from the 3D map of
+[Wang et al. (2025)](https://arxiv.org/abs/2509.07640), which covers the whole sky. There is nothing to
+set up: the first fit that needs the map downloads it from the authors' GitHub page (421 MB, of which
+0.2 GB is kept), and every result says whether it used the map. If the download fails, the fit goes on
+with the spectrum alone and warns.
+
+```
+uv run varixp dust-map --download  # get it now, for example before you go offline
+uv run varixp dust-map --download path/to/data_v3.fits.gz  # from a copy that you have
+uv run varixp parameters 6275814115655025024 --no-dust-map  # leave the dust to the spectrum
+```
+
 For an eclipsing binary, VariXP can fit both stars at once:
 
 ```python
 result = star.fit()  # the eclipses in the DR4 catalogue
-pair = result.binary_parameters(extinction=(0.31, 0.05))  # the dust is optional, but it helps
+pair = result.binary_parameters()  # takes the same options as star.parameters()
 print(pair)  # both stars, the dust they share, and the orbit
 pair["teff2"], pair.summary["radius1"]
 vx.plot.plot_binary(pair)
@@ -136,6 +149,11 @@ simulator. It compares the result with the coefficients of ESA's mean spectrum, 
 covariance, and with 2MASS and WISE. The parallax, with ESA's own correction, turns the size on the sky
 into a radius.
 
+The dust map gives the extinction at the star's distance. Its error adds the scatter of stars around the
+map, the error of the distance, and 6% for differences in the dust itself. A spectrum that clearly
+disagrees may overrule the map in two cases where the map did harm in tests: where it gives more than
+1 mag, and in stars below about 4,300 K. A star behind the last star of the map is fitted without it.
+
 Through a cycle, dust, metallicity and mass stay fixed. Only the *change* from the mean spectrum is
 fitted, so constant errors in the calibration and the models cancel. That is why a change of temperature
 is known far better than the temperature itself.
@@ -182,29 +200,36 @@ relation with temperature and radius, with 15% allowed for its scatter, so they 
 | Calibrated spectra against ESA's DR4 mean spectra, 97 stars with BP − RP from 0 to 3.3 | shape within 0.9% (median star, 450 to 950 nm without 625 to 690 nm), brightness within 0.1%; 54 of 97 stars within 1%, 15 differ by more than 2%, mostly faint or red |
 | Parameters against ESA's own, 79 stars above 4,000 K | median difference and scatter: temperature +0.8% ± 1.8%, A0 +0.01 ± 0.08 mag, radius −1.8% ± 2.5%, luminosity +2% ± 6%; 74 of 79 temperatures within 5% |
 | The same, 22 stars below 4,000 K | temperature +3% ± 3%, A0 +0.24 ± 0.21 mag, radius −7% ± 5%; the models miss these spectra by about 11% |
-| Radii of 65 Cepheids, 61 without a warning, against [13 published period–radius relations](https://arxiv.org/abs/2602.11994) | a 10-day Cepheid has 70.5 ± 1.0 solar radii here, 61 to 74 in print; log R = 1.848 + 0.718 (log P − 1), slopes of 0.65 to 0.77 in print; scatter 9% |
-| Temperatures of 54 of those Cepheids against Gaia's RVS spectra | +5.0% ± 5.5%; ESA's own XP temperatures give −13.5% ± 7.6% |
+| The same with the dust map, 73 stars above 4,000 K | temperature −1.1% ± 2.1%, radius −0.4% ± 2.4%. The map gives 0.14 mag less dust than the spectra alone. Against Gaia's RVS spectra (47 stars): +3.4% ± 6.5% with the map, +5.3% ± 5.8% without, +4.5% ± 6.4% for ESA |
+| Radii of 26 red dwarfs against [their infrared brightness](https://arxiv.org/abs/1501.01635) | +4.8% ± 3.6% with the dust map, +3.2% ± 3.1% without, +11% ± 5% for ESA |
+| Radii of 65 Cepheids, 58 without a warning, against [13 published period–radius relations](https://arxiv.org/abs/2602.11994) | with the dust map, a 10-day Cepheid has 71.1 ± 1.0 solar radii here, 61 to 74 in print; log R = 1.852 + 0.717 (log P − 1), slopes of 0.65 to 0.77 in print; scatter 10%. Without the map: 70.5 ± 1.0, scatter 9% |
+| Temperatures of 54 of those Cepheids against Gaia's RVS spectra, as calibrated by ESA | +3.3% ± 5.3% with the dust map, +5.0% ± 4.7% without; ESA's own XP temperatures give −13.1% ± 6.6% |
 | Pulsations added to 55 real stars: temperature changes of 190 to 690 K, radius changes of 2 to 12% | 51 unflagged stars: median size 101% of the truth in temperature and 103% in radius, typical error 9 K and 0.35%; the 68% intervals held the true curves 83% and 76% of the time |
 | Companions added to 46 quiet stars, 92 binaries | temperatures +0.8% ± 1.7%, their ratio +0.1% ± 0.8%, radius −2% ± 4% for star 1 and +3% ± 10% for star 2; the 68% intervals held the truth 61 to 68% of the time |
-| Both stars of 50 published eclipsing binaries, 39 without a warning of a third star or a misfit | those 39: temperatures +2.5% ± 3.4%, their ratio −0.2% ± 1.9%, radii −0.6% ± 3.7%; 94% of temperatures and radii are within 10% |
-| The same with published dust, 36 of the 39 stars | temperatures +0.5% ± 3.6% instead of +2.3% ± 3.2%, radii 0.0% ± 4.6% instead of −0.7% ± 3.3% |
+| Both stars of 50 published eclipsing binaries, 39 without a warning of a third star or a misfit | with the dust map, those 39: temperatures +0.9% ± 5.0%, their ratio −0.2% ± 2.0%, radii +0.1% ± 4.3%; 94% of temperatures and 90% of radii are within 10% |
+| The same without the dust map | temperatures +2.5% ± 3.4%, their ratio −0.2% ± 1.9%, radii −0.6% ± 3.7%; 94% of temperatures and radii are within 10% |
+| The same with published dust, 36 of the 39 stars | temperatures +0.5% ± 3.6%, radii 0.0% ± 4.6% |
 
 ESA's parameters come from the same Gaia spectra, so the comparison tests the method, not the truth. The
 pulsations and the companions were made with the same model atmospheres as the fit, so they do not test the
 models. Trials
 on 24 of the 55 stars set part of the error bars.
 
+The rule for when a spectrum may overrule the dust map was chosen with the Cepheids, red dwarfs and
+binaries in this table, so those rows do not test it independently.
+
 \* Picked at random and never used to develop the detection test. Some may be among the 179 stars that
 measured the instrument's noise. Other trials with the same stars set how much intervals are widened
 (10%) when VariXP chooses its own settings.
 
-`python scripts/cepheid_radii.py` repeats the Cepheid test. The published radii do not come from Gaia
-spectra, so this check is independent. The largest misses are Cepheids that pulse weakly:
+`python scripts/cepheid_radii.py` repeats the Cepheid test, with the dust map unless you add
+`--dust spectrum`. The published radii do not come from Gaia spectra, but the rule for overruling the
+map was chosen with these stars. The largest misses are Cepheids that pulse weakly:
 
 ![Radii of 65 Cepheids](docs/gallery/cepheid_radii.png)
 
 `python scripts/binaries.py` repeats the test on published binaries, whose radii come from velocities and
-light curves from the ground:
+light curves from the ground. `--dust published` and `--dust spectrum` give the other rows:
 
 ![Temperatures and radii of 50 eclipsing binaries](docs/gallery/binaries.png)
 
@@ -226,18 +251,23 @@ light curves from the ground:
 - **States seen in one visit**: 68% intervals are too wide. They held the truth in 78 to 96% of 245
   trials.
 - An eclipse depth is the light lost, not the spectrum of one star.
-- **Temperature and dust** look alike in one spectrum. A few stars allow two very different answers, and
-  VariXP then warns. No dust map is built in, so pass `extinction=(value, error)` when you have one.
+- **Temperature and dust** look alike in one spectrum. Without the dust map a few stars allow two very
+  different answers, and VariXP then warns.
+- **The dust map helps samples more than single stars.** It removes most of the common offset in
+  temperature. But the typical error for one binary stays at 3.6% (3.5% without the map, 2.8% with
+  published dust), because the map is wrong by different amounts in different places.
+- **The dust map misses dense dust.** For Cepheids behind more than 5 mag it finds about half of what the
+  spectra need. VariXP then mostly follows the spectrum, and warns when the two disagree.
 - **Without ESA's mean spectrum** (offline, or when the Archive fails), VariXP uses its own steady
   spectrum. In 8 of 10 test stars, all brighter than G = 11, the models then missed it badly and the
   temperature moved by up to 6%, and by half in one hot star. VariXP warns about the misfit.
 - **Cool stars**: below about 4,000 K the model atmospheres misfit, and the parameters are rough.
 - **Eclipsing stars** through their cycle are fitted as one star. Those temperatures and radii are not
   physical, and VariXP says so. Use `binary_parameters` for the two stars.
-- **Two-star fits run hot without a dust value.** VariXP finds about 0.08 mag more dust than published
-  for the test binaries, and both stars come out 2 to 3% too hot. Published dust removes most of that
-  offset, but not the scatter. The error bars are too small for it: they held the published temperatures
-  in 46% of cases and the radii in 64%, not 68%.
+- **Two-star fits run hot without the dust map.** VariXP then finds about 0.08 mag more dust than
+  published for the test binaries, and both stars come out 2 to 3% too hot.
+- **Error bars of two-star fits are too small.** With the dust map they held the published temperatures in
+  45% of cases and the radii in 63%, not 68%. Without it the numbers are 46% and 64%.
 - **Close binaries**: the stars are treated as spheres that do not heat each other. VariXP warns when
   either radius exceeds a quarter of the separation, which includes the 0.24-day showcase star.
 - **Light from a third star** is not fitted. It makes eclipses shallower and the radii wrong. VariXP warns
@@ -256,7 +286,7 @@ light curves from the ground:
 - **The Cepheid 2020938380858128896** comes out 1.5 times too large (88 ± 3 solar radii). Cepheids that
   pulse as weakly as this one are often far too bright for their parallax: 16 of 38, against 25 of 436
   others. Light from another star, or a wrong class, would explain both. Neither is proven.
-- **Errors on radii** can be too small. The 61 Cepheids scatter by 9%, but their error bars are about 4%.
+- **Errors on radii** can be too small. The Cepheids scatter by 9 to 10%, but their error bars are about 4%.
 - **Very bright stars**: ESA's mean spectra of two Cepheids at G = 6 to 7 are badly distorted. VariXP
   warns about both.
 
@@ -265,4 +295,5 @@ light curves from the ground:
 This work uses data from the European Space Agency mission Gaia, processed by the Gaia Data
 Processing and Analysis Consortium (DPAC), and the GaiaXPy package. Please cite both, and
 [VariXP](CITATION.cff). If you use stellar parameters, also cite Castelli & Kurucz (2004), Fitzpatrick
-(1999), 2MASS and WISE, and for two-star fits Claret & Bloemen (2011) and Eker et al. (2014). BSD 3-clause licence.
+(1999), 2MASS and WISE. With the dust map, cite Wang et al. (2025, ApJS 280, 15), and for two-star fits
+Claret & Bloemen (2011) and Eker et al. (2014). BSD 3-clause licence.

@@ -54,8 +54,10 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=2,
         type=float,
         metavar=("A0", "ERROR"),
-        help="known extinction in magnitudes, for example from a dust map",
+        help="known extinction in magnitudes (default: from the 3D dust map)",
     )
+
+    parameters.add_argument("--no-dust-map", action="store_true", help="let the spectrum decide")
 
     binary = commands.add_parser("binary", help="both stars of an eclipsing binary")
     binary.add_argument("source_id")
@@ -69,7 +71,18 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=2,
         type=float,
         metavar=("A0", "ERROR"),
-        help="known extinction in magnitudes, for example from a dust map",
+        help="known extinction in magnitudes (default: from the 3D dust map)",
+    )
+
+    binary.add_argument("--no-dust-map", action="store_true", help="let the spectrum decide")
+
+    dust = commands.add_parser("dust-map", help="show or download the 3D dust map")
+    dust.add_argument(
+        "--download",
+        nargs="?",
+        const="",
+        metavar="FILE",
+        help="get it now (421 MB from GitHub), or read a copy of data_v3.fits.gz that you have",
     )
 
     calibration = commands.add_parser("calibration", help="show, set or download the ESA file")
@@ -88,6 +101,17 @@ def run(args: argparse.Namespace) -> None:
             vx.download_calibration()
         print(vx.find_calibration())
         return
+    if args.command == "dust-map":
+        if args.download is not None:
+            vx.download_dust_map(*filter(None, [args.download]))
+        path = vx.sed.dustmap.dust_map_path()
+        if not path.is_file():
+            raise FileNotFoundError(
+                "no dust map yet. The first fit that needs it downloads it (421 MB), or run "
+                "`varixp dust-map --download` now"
+            )
+        print(path)
+        return
     star = vx.load(
         args.source_id,
         source=args.origin,
@@ -103,7 +127,7 @@ def run(args: argparse.Namespace) -> None:
             print(f"  check {1 / frequency:.6f} d: {why}")
         return
     if args.command == "parameters":
-        found = star.parameters(extinction=tuple(args.extinction) if args.extinction else None)
+        found = star.parameters(extinction=_extinction(args))
         print(found)
         figure = vx.plot.plot_parameters(found, star.esa_parameters)
         print(vx.plot.save(figure, f"{stem}_parameters.png"))
@@ -117,7 +141,7 @@ def run(args: argparse.Namespace) -> None:
         if not isinstance(basis, vx.Eclipses):
             raise ValueError(f"DR4 does not list Gaia DR4 {star.source_id} as an eclipsing binary")
         pair = star.fit(basis.doubled() if args.double_period else basis).binary_parameters(
-            extinction=tuple(args.extinction) if args.extinction else None
+            extinction=_extinction(args)
         )
         print(pair)
         print(vx.plot.save(vx.plot.plot_binary(pair), f"{stem}_binary.png"))
@@ -129,6 +153,12 @@ def run(args: argparse.Namespace) -> None:
     print(result.verdict)
     result.dashboard(f"{stem}.png")
     print(result.report(f"{stem}.html", animation=not args.no_animation))
+
+
+def _extinction(args: argparse.Namespace) -> tuple[float, float] | str | None:
+    if args.extinction:
+        return tuple(args.extinction)
+    return None if args.no_dust_map else "map"
 
 
 def main(argv: list[str] | None = None) -> int:

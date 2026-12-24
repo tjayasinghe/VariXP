@@ -8,11 +8,13 @@ from functools import lru_cache
 import numpy as np
 from scipy.linalg import block_diag
 from scipy.optimize import least_squares, minimize_scalar
+from scipy.special import expit
 
 from ..core import BANDS, SteadySpectrum
 from ..products.spectra import correct_coefficients, mean_coefficients
 from .atmospheres import OPTICAL, AtmosphereGrid, load_grid
 from .dust import extinction_curve
+from .dustmap import MapExtinction
 from .infrared import ZERO_FLUX, InfraredData, filter_matrix
 from .response import response
 
@@ -30,6 +32,8 @@ OVERLAP, OVERLAP_ERROR = (625.0, 690.0), 0.3  # nm, and the error of VariXP's sp
 MIN_PARALLAX_SNR = 5.0
 RIVAL_LIMIT = 8.0  # in log probability, how much worse a second solution may be
 DUST_NEARBY, DUST_PER_KPC = 0.03, 1.5  # mag, typical A0 without other knowledge
+DUSTY = 1.0  # mag, A0 in the dust map above which it may be far too low
+COOL, COOL_WIDTH = 4300.0, 50.0  # K, below this the models misfit, and A0 hides part of it
 STEPS = np.array([1e-3, 0.02, 0.02, 5e-3, 1e-3, 1e-3])  # for derivatives
 STARTS = ((4200.0, 0.2), (5800.0, 0.3), (5800.0, 2.0), (9000.0, 0.5), (15000.0, 2.0))  # K, mag
 
@@ -81,6 +85,7 @@ class StarParameters:
     rv: float
     grid: AtmosphereGrid
     warnings: list[str] = field(default_factory=list)
+    dust_map: MapExtinction | None = None  # what the dust map gave, if the fit used it
 
     def __getitem__(self, name: str) -> float:
         return self.summary[name][0]
@@ -101,6 +106,8 @@ class StarParameters:
                 lines.append(
                     f"{label:<14}{m:.{digits}f} +{hi - m:.{digits}f} -{m - lo:.{digits}f} {unit}"
                 )
+        if self.dust_map is not None:
+            lines.append(f"{'Dust map A0':<14}{self.dust_map}, used in the fit")
         return "\n".join([*lines, *self.warnings]).rstrip()
 
 
@@ -223,7 +230,7 @@ class StarModel:
         """Normalised distances from every prior, ``(n, n_prior)``."""
         out = [(p[:, 2] - self.metallicity[0]) / self.metallicity[1]]
         if self.extinction is not None:
-            out.append((p[:, 3] - self.extinction[0]) / self.extinction[1])
+            out.append(self.off_known_dust(p[:, 3], p[:, 0]))
         elif self.parallax is not None:  # exponential, written as a square
             usual = DUST_NEARBY + DUST_PER_KPC * np.exp(p[:, 5]) / 1000
             out.append(np.sqrt(2 * (np.maximum(p[:, 3], 0) + 0.02) / usual))
@@ -235,6 +242,21 @@ class StarModel:
         else:
             out.append((p[:, 1] - 4.0) / 1.0)
         return np.stack(out, axis=1)
+
+    def off_known_dust(self, a0: np.ndarray, log_teff: np.ndarray) -> np.ndarray:
+        """Normalised distance from the given extinction, for stars of ``log_teff`` (natural log).
+
+        A clear spectrum may overrule the dust map in two cases. The map can miss half of the dust
+        where there is much. And in cool stars this parameter also makes up for faults of the
+        models: held to the map, the radii of 26 red dwarfs scattered by 12% instead of 3%.
+        """
+        value, error = self.extinction
+        off = (a0 - value) / error
+        if not isinstance(self.extinction, MapExtinction):
+            return off
+        loose = 1.0 if value > DUSTY else expit((COOL - np.exp(log_teff)) / COOL_WIDTH)
+        square = loose * 4 * np.log1p(off**2 / 4) + (1 - loose) * off**2
+        return np.sign(off) * np.sqrt(square)
 
     def residuals(self, p: np.ndarray) -> np.ndarray:
         p = np.atleast_2d(p)
@@ -398,7 +420,7 @@ def _warnings(fit: StarParameters, model: StarModel) -> list[str]:
     if hot - cool > 0.3 * middle:
         out.append(
             "The spectrum allows very different temperatures, each with its own extinction. Give "
-            "`extinction`, for example from a dust map."
+            "`extinction`, or let VariXP use its dust map."
         )
     if fit.model_error > 0.08:
         out.append(

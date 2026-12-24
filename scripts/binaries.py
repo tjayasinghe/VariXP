@@ -1,11 +1,12 @@
 """Test VariXP's two-star fit on 50 eclipsing binaries with published temperatures and radii.
 
-    python scripts/binaries.py [--stars N] [--published-dust] [--figure binaries.png]
+    python scripts/binaries.py [--stars N] [--dust map|published|spectrum] [--figure binaries.png]
 
 The stars, in ``binaries.csv``, are the well-separated double-lined binaries of Eker et al. (2014,
 PASA 31, e024) that Gaia DR4 also lists as eclipsing, at the same period or at half of it (column
 ``double``). Values come from Eker et al. (2020, MNRAS 496, 3887) where that catalogue has them.
-Its extinctions, mostly from dust maps, are used with ``--published-dust``. The table also holds
+By default the dust comes from VariXP's dust map. ``--dust published`` takes the extinctions of that
+catalogue, mostly from older maps, and ``--dust spectrum`` uses neither. The table also holds
 Gaia's eclipse times, the parallax with ESA's correction (from DR3 for three stars without one in
 DR4), and 2MASS and WISE magnitudes, without those taken during an eclipse. VariXP needs ESA's
 calibration file for this, see the README.
@@ -28,6 +29,7 @@ import pandas as pd
 import varixp as vx
 from varixp.plot import style as st
 from varixp.sed import load_grid
+from varixp.sed.dustmap import download_dust_map, dust_map_path
 from varixp.sed.response import response
 
 NAMES = ("teff1", "teff2", "radius1", "radius2")
@@ -35,15 +37,16 @@ SWAPPED = ("teff2", "teff1", "radius2", "radius1")
 
 
 def fit(job):
-    star, published_dust = job
+    star, dust_from = job
     warnings.simplefilter("ignore")
     try:
         source = vx.load(star["source_id"])
         source.summary = {"ruwe": star["ruwe"]}  # spares a slow query
         basis = vx.Eclipses.from_gaia(**star)
         result = source.fit(basis.doubled() if star["double"] else basis, n_null=19)
-        known = published_dust and np.isfinite(star["a0"])
-        dust = (star["a0"], max(star["a0_error"], 0.02)) if known else None
+        dust = "map" if dust_from == "map" else None
+        if dust_from == "published" and np.isfinite(star["a0"]):
+            dust = star["a0"], max(star["a0_error"], 0.02)
         infrared = {n: (star[n], star[f"{n}_error"]) for n in ("J", "H", "Ks", "W1", "W2")}
         parallax = star["parallax"], star["parallax_error"]
         pair = result.binary_parameters(extinction=dust, parallax=parallax, infrared=infrared)
@@ -136,13 +139,16 @@ def figure(stars, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--stars", type=int, help="use only the first N")
-    parser.add_argument("--published-dust", action="store_true")
+    parser.add_argument("--dust", choices=("map", "published", "spectrum"), default="map")
+    parser.add_argument("--workers", type=int, default=12, help="each needs about 1 GB of memory")
     parser.add_argument("--figure", type=Path, default=Path("binaries.png"))
     args = parser.parse_args()
     stars = pd.read_csv(Path(__file__).with_name("binaries.csv")).head(args.stars or None)
     load_grid(), response()  # once, before the processes start
-    jobs = [(star, args.published_dust) for star in stars.to_dict("records")]
-    with ProcessPoolExecutor(12) as pool:
+    if args.dust == "map" and not dust_map_path().is_file():
+        download_dust_map()
+    jobs = [(star, args.dust) for star in stars.to_dict("records")]
+    with ProcessPoolExecutor(args.workers) as pool:
         found = pd.DataFrame(list(pool.map(fit, jobs)))
     if "problem" in found:
         print(found.loc[found.problem.notna(), ["name", "problem"]].to_string(index=False))

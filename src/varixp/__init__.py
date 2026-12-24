@@ -15,6 +15,7 @@ _HOME = {
     "Template": "model",
     "available_filters": "products",
     "download_calibration": "calibration",
+    "download_dust_map": "sed",
     "find_calibration": "calibration",
     "set_calibration": "calibration",
 }

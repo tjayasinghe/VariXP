@@ -10,7 +10,14 @@ import pandas as pd
 import pytest
 
 import varixp as vx
-from varixp.sed import AtmosphereGrid, CoefficientData, InfraredData, extinction_curve, fit_star
+from varixp.sed import (
+    AtmosphereGrid,
+    CoefficientData,
+    InfraredData,
+    MapExtinction,
+    extinction_curve,
+    fit_star,
+)
 from varixp.sed.atmospheres import OPTICAL
 from varixp.sed.fit import PARSEC, R_SUN, StarModel
 from varixp.sed.infrared import ZERO_FLUX, filter_matrix
@@ -122,14 +129,40 @@ def test_known_extinction_is_respected(grid):
     assert star["teff"] == pytest.approx(6000, rel=0.02)
 
 
+def test_spectrum_may_overrule_the_dust_map_only_where_the_map_is_weak(grid):
+    _, model = observed(grid)
+    a0, warm, cool = np.array([0.4, 0.45, 5.4]), np.log(6000), np.log(3700)
+    model.extinction = (0.4, 0.1)
+    firm = model.off_known_dust(a0, warm)
+    np.testing.assert_allclose(firm, [0, 0.5, 50], atol=1e-9)
+    np.testing.assert_allclose(model.off_known_dust(a0, cool), firm)  # a value given by the user
+    model.extinction = MapExtinction(0.4, 0.1, False)
+    np.testing.assert_allclose(model.off_known_dust(a0, warm), firm, rtol=1e-3)
+    loose = model.off_known_dust(a0, cool)
+    assert loose[1] == pytest.approx(0.5, rel=0.02) and loose[2] < 6
+    model.extinction = MapExtinction(2.4, 0.1, False)
+    assert model.off_known_dust(np.array([7.4]), warm)[0] == pytest.approx(loose[2], rel=0.01)
+
+
+def test_dust_map_is_used_in_the_fit(grid):
+    data, _ = observed(grid)
+    free = fit_star(data, PARALLAX, grid=grid, n_steps=200)
+    held = fit_star(data, PARALLAX, extinction=MapExtinction(0.4, 0.03, False), grid=grid,
+                    n_steps=200)  # fmt: skip
+    assert held["a0"] == pytest.approx(0.4, abs=0.05)
+    widths = [star.summary["teff"][2] - star.summary["teff"][1] for star in (free, held)]
+    assert widths[1] < widths[0]
+
+
 def test_ambiguous_temperature_is_reported(grid):
     """A noisy spectrum far away, where much dust is possible."""
     data, _ = observed(grid, noise=0.05)
     far = (0.3, 0.01)
     star = fit_star(data, far, grid=grid, n_steps=200)
     assert any("very different temperatures" in w for w in star.warnings)
-    star = fit_star(data, far, extinction=(0.4, 0.02), grid=grid, n_steps=200)
-    assert not any("very different temperatures" in w for w in star.warnings)
+    for dust in ((0.4, 0.02), MapExtinction(0.4, 0.05, False)):
+        star = fit_star(data, far, extinction=dust, grid=grid, n_steps=200)
+        assert not any("very different temperatures" in w for w in star.warnings)
 
 
 def test_star_outside_the_grid_is_reported(grid):

@@ -26,6 +26,7 @@ from ..dispersion import design_matrix
 from ..model.reduction import _g_integrals, reduce_transits
 from ..products.eclipses import depth_spectra
 from .atmospheres import OPTICAL, AtmosphereGrid, load_grid
+from .dustmap import MapExtinction
 from .fit import (
     DUST_NEARBY,
     DUST_PER_KPC,
@@ -98,6 +99,7 @@ class BinaryParameters:
     model: BinaryModel
     fit: RatioFit
     warnings: list[str] = field(default_factory=list)
+    dust_map: MapExtinction | None = None  # what the dust map gave, if the fit used it
 
     def __getitem__(self, name: str) -> float:
         return self.summary[name][0]
@@ -121,6 +123,8 @@ class BinaryParameters:
             ("Eccentricity", "eccentricity", 3, ""),
         )
         rows += [f"{a:<14}{self._text(n, d)} {u}".rstrip() for a, n, d, u in single]
+        if self.dust_map is not None:
+            rows.append(f"{'Dust map A0':<14}{self.dust_map}, used in the fit")
         return "\n".join([*rows, *self.warnings])
 
     def _text(self, name: str, digits: int) -> str:
@@ -449,7 +453,7 @@ class BinaryModel:
         one = self.single
         out = [(p[:, 6] - one.metallicity[0]) / one.metallicity[1]]
         if one.extinction is not None:
-            out.append((p[:, 7] - one.extinction[0]) / one.extinction[1])
+            out.append(one.off_known_dust(p[:, 7], np.maximum(p[:, 0], p[:, 1])))
         else:  # exponential, written as a square
             usual = DUST_NEARBY + DUST_PER_KPC * np.exp(p[:, 8]) / 1000
             out.append(np.sqrt(2 * (np.maximum(p[:, 7], 0) + 0.02) / usual))

@@ -32,11 +32,14 @@ from .sed import (
     CoefficientData,
     CycleParameters,
     InfraredData,
+    MapExtinction,
     StarParameters,
     fit_binary,
     fit_cycle,
     fit_star,
+    map_extinction,
 )
+from .sed.dustmap import NoDustMap, position
 from .steady import fit_steady
 
 DEFAULT_WINDOWS = [(400.0, 500.0), (750.0, 900.0)]
@@ -49,6 +52,13 @@ UNCORRECTED = (
     "ESA gives no correction for this parallax. The distance may be too large, by about 7% at "
     "1 kpc and more beyond."
 )
+
+
+BEYOND = (
+    "The star may lie beyond the last star of the dust map, so the map was not used. Its A0 of "
+    "{} is a lower limit."
+)
+DUST_CONFLICT = 3.0  # errors, between the dust map and the fit that used it
 
 
 class _Measurements(NamedTuple):
@@ -75,6 +85,27 @@ def _optional(fetch, source_id: int, missing, what: str):
     except (io.ArchiveError, KeyError) as error:
         warnings.warn(f"Continuing without {what}. {error.args[0]}", stacklevel=3)
         return missing
+
+
+def _report_dust(
+    result: StarParameters | BinaryParameters, found: MapExtinction | NoDustMap | None
+) -> None:
+    """Record what the dust map gave, and warn when it was no help."""
+    if found is None:
+        return
+    if isinstance(found, NoDustMap):
+        result.warnings.append(f"{found} The extinction comes from the spectrum alone.")
+        return
+    if found.beyond:
+        result.warnings.append(BEYOND.format(found))
+        return
+    result.dust_map = found
+    if abs(result["a0"] - found.value) > DUST_CONFLICT * found.error:
+        result.warnings.append(
+            f"The spectrum does not fit the dust map (A0 = {found}). The map misses much of the "
+            "dust where there is more than about 3 mag, and the models misfit cool stars. Compare "
+            "with `extinction=None`."
+        )
 
 
 def load(
@@ -211,7 +242,7 @@ class Source:
     def parameters(
         self,
         *,
-        extinction: tuple[float, float] | None = None,
+        extinction: tuple[float, float] | str | None = "map",
         metallicity: tuple[float, float] | None = None,
         parallax: tuple[float, float] | None = None,
         infrared: dict | None = None,
@@ -223,24 +254,58 @@ class Source:
         Fits ESA's mean spectrum (or, offline, VariXP's steady spectrum) together with 2MASS and
         WISE. The first call downloads the Castelli & Kurucz (2004) models, 43 MB, from STScI.
 
-        ``extinction`` (A0, for example from a dust map), ``metallicity`` and ``parallax`` (mas)
-        are ``(value, error)`` and replace the defaults. ``infrared`` is ``{"J": (magnitude,
-        error), ...}``, or ``{}`` to use the Gaia spectrum alone.
+        ``extinction`` (A0), ``metallicity`` and ``parallax`` (mas) are ``(value, error)`` and
+        replace the defaults. By default the extinction comes from :meth:`dust_map`; ``None``
+        leaves it to the spectrum. ``infrared`` is ``{"J": (magnitude, error), ...}``, or ``{}``
+        to use the Gaia spectrum alone.
         """
         measured = self._measurements(parallax, infrared)
+        dust, found = self._known_dust(extinction, measured.parallax, rv)
         options = {} if metallicity is None else {"metallicity": metallicity}
         star = fit_star(
             measured.data,
             measured.parallax,
             measured.infrared,
-            extinction,
+            dust,
             rv=rv,
             grid=grid,
             **options,
         )
         if measured.uncorrected and "distance" in star.summary:
             star.warnings.append(UNCORRECTED)
+        _report_dust(star, found)
         return star
+
+    def dust_map(
+        self, parallax: tuple[float, float] | None = None, rv: float = 3.1
+    ) -> MapExtinction | None:
+        """Extinction A0 at this star's distance in the 3D dust map of Wang et al. (2025).
+
+        ``None`` without a good parallax. The first call downloads the map (421 MB) from GitHub.
+        """
+        parallax = parallax or self.parallax
+        if parallax is None or not parallax[0] > MIN_PARALLAX_SNR * parallax[1]:
+            return None
+        place = self.summary.get("ra"), self.summary.get("dec")
+        if None in place:
+            place = position(self.source_id)
+        return map_extinction(*place, parallax, rv)
+
+    def _known_dust(self, extinction, parallax, rv: float):
+        """The extinction that a fit should respect, and the dust map's answer if it was asked."""
+        if not isinstance(extinction, str):
+            return extinction, None
+        if extinction != "map":
+            raise ValueError(
+                f'extinction must be (value, error), "map" or None, not {extinction!r}'
+            )
+        if parallax is None:
+            return None, None
+        try:
+            found = self.dust_map(parallax, rv)
+        except NoDustMap as problem:
+            return None, problem
+        return (None if found is None or found.beyond else found), found
 
     def _measurements(self, parallax, infrared) -> _Measurements:
         """What a model of the star has to explain, from the Archive or as given."""
@@ -401,7 +466,7 @@ class Analysis:
     def binary_parameters(
         self,
         *,
-        extinction: tuple[float, float] | None = None,
+        extinction: tuple[float, float] | str | None = "map",
         metallicity: tuple[float, float] | None = None,
         parallax: tuple[float, float] | None = None,
         infrared: dict | None = None,
@@ -415,6 +480,7 @@ class Analysis:
         treated as spheres, so the result is best when they are well apart.
         """
         measured = self.source._measurements(parallax, infrared)
+        dust, found = self.source._known_dust(extinction, measured.parallax, rv)
         options = {} if metallicity is None else {"metallicity": metallicity}
         pair = fit_binary(
             self.source.spectra,
@@ -423,13 +489,14 @@ class Analysis:
             self.source.anchor(),
             measured.parallax,
             measured.infrared,
-            extinction,
+            dust,
             rv=rv,
             grid=grid,
             **options,
         )
         if measured.uncorrected and measured.parallax:
             pair.warnings.append(UNCORRECTED)
+        _report_dust(pair, found)
         ruwe = self.source.summary.get("ruwe")
         if ruwe is not None and ruwe > MAX_RUWE:
             pair.warnings.append(
