@@ -61,6 +61,8 @@ def make_spectra(
     response differs between instrument configurations, as in real data. Returns the spectra and
     a dict with the true ``coefficients``, ``scales`` and ``bad`` transit ids.
     """
+    if not noise > 0:
+        raise ValueError(f"noise must be positive, not {noise}.")
     rng = np.random.default_rng(seed)
     time = np.asarray(time, float)
     coefficients = steady_coefficients(temperature, flux)

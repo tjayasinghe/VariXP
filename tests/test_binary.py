@@ -1,6 +1,8 @@
 """Both stars of an eclipsing binary, offline: black bodies stand in for the model atmospheres."""
 
 import copy
+from dataclasses import replace
+from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -237,9 +239,29 @@ def test_errors_include_what_a_fit_cannot_know(pair):
         assert TEFF_UNKNOWN < error(f"teff{k}") < 2 * TEFF_UNKNOWN
         assert error(f"radius{k}") > np.hypot(SIZE_UNKNOWN, RATIO_UNKNOWN / 2)
     assert error("teff_ratio") < TEFF_UNKNOWN / 2  # both temperatures are off together
-    assert error("radius_ratio") > RATIO_UNKNOWN
+    assert error("radius_ratio") > 0.97 * RATIO_UNKNOWN  # up to the scatter of the samples
     radius, teff = pair.samples["radius1"], pair.samples["teff1"]
     np.testing.assert_allclose(pair.samples["luminosity1"], radius**2 * (teff / 5772) ** 4)
+
+
+def test_figure_shows_a_typical_solution_and_the_warnings(pair):
+    from varixp.sed.binary import NAMES, _physical
+
+    drawn = _physical(pair.model, pair.best[None])
+    for name in ("teff1", "teff2", "radius1", "radius2", "radius_ratio"):
+        middle, low, high = pair.summary[name]
+        assert abs(drawn[name][0] - middle) < 0.7 * (high - low), name
+    assert len(pair.best) == len(NAMES)
+    warned = copy.copy(pair)
+    warned.warnings = []
+    plain = vx.plot.plot_binary(warned)
+    warned.warnings = ["The stars may be the other way round. " * 6]
+    figure = vx.plot.plot_binary(warned)
+    written = " ".join(" ".join(t.get_text() for t in figure.findobj(plt.Text)).split())
+    assert "may be the other way round" in written
+    assert figure.get_figheight() > plain.get_figheight() + 0.4
+    plt.close(plain)
+    plt.close(figure)
 
 
 def test_figure_of_a_binary(pair, tmp_path):
@@ -249,6 +271,59 @@ def test_figure_of_a_binary(pair, tmp_path):
     assert f"{pair['teff1']:,.0f}" in written
     assert vx.plot.save(figure, tmp_path / "pair.png").stat().st_size > 20_000
     plt.close(figure)
+
+
+def test_figure_compares_like_with_like(pair):
+    """Slow waves are taken out of the points and of the measured spectra alike."""
+    axes = {ax.get_label(): ax for ax in vx.plot.plot_binary(pair).axes}
+    points = np.concatenate(
+        [line.get_ydata() for line in axes["0"].lines if line.get_marker() == "o"]
+    )
+    steady = pair.model.steady_g(pair.best)
+    assert np.isin(points, steady).all()
+    assert axes["0"].get_ylabel() == "G, slow changes removed"
+    assert "Not observed" not in " ".join(t.get_text() for ax in axes.values() for t in ax.texts)
+    curves = [line.get_ydata() for line in axes["3"].lines]
+    for measured, model in zip(curves[::2], curves[1::2], strict=True):
+        assert abs(np.median(measured) - np.median(model)) < 3  # percent of all light
+    plt.close("all")
+
+
+def test_a_shallow_eclipse_counts_as_observed(pair, monkeypatch):
+    """The model may lose less than half a percent of the light, but Gaia looked."""
+    shallow = copy.copy(pair)
+    shallow.model = copy.copy(pair.model)
+    predict = pair.model.predict
+
+    def faint(*args, **options):
+        out = dict(predict(*args, **options))
+        return out | {"g": 1 - 0.003 * (1 - out["g"])}
+
+    shallow.model.predict = faint
+    figure = vx.plot.plot_binary(shallow)
+    assert "Not observed" not in " ".join(t.get_text() for t in figure.findobj(plt.Text))
+    plt.close(figure)
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_figure_says_if_the_colour_test_failed(pair, supported):
+    other = copy.copy(pair)
+    other.fit = copy.copy(pair.fit)
+    other.fit.verdict = replace(pair.fit.verdict, supported=supported)
+    figure = vx.plot.plot_binary(other)
+    written = " ".join(t.get_text() for t in figure.findobj(plt.Text))
+    assert (vx.plot.style.UNSUPPORTED in written) is not supported
+    plt.close(figure)
+
+
+def test_temperatures_beyond_the_tests_are_said(pair):
+    from varixp.sed.binary import _warnings
+
+    changed = copy.copy(pair)
+    changed.summary = {**pair.summary, "teff1": (24000.0,) * 3, "teff2": (3800.0,) * 3}
+    said = " ".join(_warnings(changed))
+    for part in ("above 20,000 K", "below 4,000 K"):
+        assert part in said and part not in " ".join(pair.warnings)
 
 
 def test_half_the_true_period_is_noticed(pair):
@@ -261,6 +336,37 @@ def test_half_the_true_period_is_noticed(pair):
     found = " ".join(_warnings(alike))
     assert "twice as long" in found and f"{2 * PERIOD:.6g} days" in found
     assert "twice as long" not in " ".join(pair.warnings)
+
+
+def test_unusual_mass_is_noticed(pair):
+    from varixp.sed.binary import _warnings, mass_excess
+
+    assert abs(mass_excess(pair)) < 0.05 and "exchanged mass" not in " ".join(pair.warnings)
+    heavy = copy.copy(pair)
+    heavy.summary = pair.summary | {
+        name: tuple(1.5 * x for x in pair.summary[name]) for name in ("mass1", "mass2")
+    }
+    assert "% heavier than usual" in " ".join(_warnings(heavy))
+
+
+def test_a_rival_solution_is_named_only_if_it_is_close_and_separate():
+    from varixp.sed.binary import NAMES, _rival
+
+    def solution(ratio, height):
+        p = np.zeros(len(NAMES))
+        p[3], p[4] = ratio, height
+        return p
+
+    model = SimpleNamespace(log_probability=lambda p: np.atleast_2d(p)[:, 4])
+    rng = np.random.default_rng(1)
+    sampled = np.array([solution(r, 0) for r in rng.normal(0.6, 0.03, 2000)])
+    sampled[:80, 3] = -0.44  # a few walkers do reach it, but the printed 68% range does not
+    best, mirrored = solution(0.6, 0.0), solution(-0.44, -4.0)
+    assert _rival(model, [best, solution(0.75, -1.0), mirrored], sampled) is mirrored
+    assert _rival(model, [best, solution(0.75, -1.0)], sampled) is None  # the edge of the range
+    assert _rival(model, [best, solution(-0.44, -6.0)], sampled) is None  # far less likely
+    wide = np.array([solution(r, 0) for r in rng.uniform(-0.6, 0.7, 2000)])
+    assert _rival(model, [best, mirrored], wide) is None  # the printed range has it already
 
 
 def test_cool_third_star_is_noticed(grid, pair):
@@ -289,6 +395,10 @@ def test_command_line_fits_both_stars(pair, monkeypatch, tmp_path, capsys):
         def timebasis(self):
             return vx.Eclipses(PERIOD, EPOCH, DURATION, None)
 
+        def eclipses(self, *given):
+            used.append(given)
+            return vx.Eclipses(PERIOD, EPOCH, DURATION, None)
+
         def fit(self, basis):
             used.append(basis)
             return self
@@ -303,6 +413,9 @@ def test_command_line_fits_both_stars(pair, monkeypatch, tmp_path, capsys):
     assert used[0].period == 2 * PERIOD and used[1] == (0.3, 0.05)
     assert "Star 2" in capsys.readouterr().out
     assert (tmp_path / "gaia_dr4_1_binary.png").exists()
+    options = ["--period", "2.7", "--duration", "0.1", "--no-dust-map", "--out", str(tmp_path)]
+    assert main(["binary", "1", *options]) == 0
+    assert used[2] == (2.7, None, 0.1) and used[4] is None
     plt.close("all")
 
 

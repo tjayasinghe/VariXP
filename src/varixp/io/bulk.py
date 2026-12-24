@@ -14,18 +14,18 @@ from __future__ import annotations
 
 import io
 import json
-import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from . import cache, schema
+from .schema import ArchiveError, source_number
+from .transfer import BROKEN, TRIES
+from .transfer import http as _http
 
 BASE_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr4/"
 SPECTRA = "Golden_sample/XpEpochSpectrumGoldenSample"
@@ -34,10 +34,8 @@ MEAN_SPECTRA = "Spectroscopy/XpContinuousMeanSpectrum"
 CONNECTIONS = 6
 FOOTER_BYTES = 65536
 
-_local = threading.local()
 
-
-def fetch_epochs(source_id: int) -> pd.DataFrame:
+def fetch_epochs(source_id: int, patience: float | None = None) -> pd.DataFrame:
     """Epoch spectra of one source from the bulk files.
 
     A row group is the smallest block that can be read, so this transfers about 130 MB (10 to
@@ -52,7 +50,7 @@ def fetch_epochs(source_id: int) -> pd.DataFrame:
     return schema.normalise(table.to_pandas(), schema.provenance("bulk", url))
 
 
-def fetch_mean_spectrum(source_id: int) -> pd.DataFrame:
+def fetch_mean_spectrum(source_id: int, patience: float | None = None) -> pd.DataFrame:
     """ESA's mean spectrum of one source, as one row of coefficients, errors and correlations."""
     names = [f"{b}_{x}" for b in ("bp", "rp") for x in schema.MEAN_COLUMNS]
     table, _ = fetch_rows(MEAN_SPECTRA, source_id, ["source_id", *names])
@@ -63,11 +61,21 @@ def fetch_mean_spectrum(source_id: int) -> pd.DataFrame:
 
 def fetch_rows(product: str, source_id: int, columns: list[str] | None = None):
     """``(table, url)``: all rows of one source in a bulk product. The table can be empty."""
-    source_id = int(source_id)
-    blocks = [b for b in _index(product, source_id) if b["min"] <= source_id <= b["max"]]
-    tables = [_read_block(b, source_id, columns) for b in blocks]
-    urls = list(dict.fromkeys(b["url"] for b in blocks))
-    return (pa.concat_tables(tables) if tables else pa.table({})), " ".join(urls)
+    source_id = source_number(source_id)
+    table = pa.table({})
+    for refresh in (False, True):  # ESA may have replaced the files since the index was made
+        index, fresh = _index(product, source_id, refresh)
+        blocks = [b for b in index if b["min"] <= source_id <= b["max"]]
+        try:
+            tables = [_read_block(b, source_id, columns) for b in blocks]
+        except (ArchiveError, pa.ArrowException):
+            if fresh:
+                raise
+            continue
+        table = pa.concat_tables(tables) if tables else table
+        if table.num_rows or fresh:
+            break
+    return table, " ".join(dict.fromkeys(b["url"] for b in blocks))
 
 
 def region_of(source_id: int, regions: set[str]) -> str | None:
@@ -77,30 +85,43 @@ def region_of(source_id: int, regions: set[str]) -> str | None:
     return next((path[:n] for n in range(1, len(path) + 1) if path[:n] in regions), None)
 
 
-def _files(product: str) -> list[str]:
+def _files(product: str, refresh: bool) -> list[str]:
     """Every file of a product, from the list that ESA publishes beside it (2 MB, cached)."""
     path = cache.entry("bulk", f"{product.split('/')[-1]}_files.txt")
-    if not path.exists():
-        reply = _http().get(f"{BASE_URL}{product}/_data_file_sizes.txt", timeout=(15, 60))
-        reply.raise_for_status()
-        cache.replace(path, lambda temporary: temporary.write_bytes(reply.content))
-    lines = path.read_text().splitlines()
+
+    def make() -> None:
+        content, _ = _get(f"{BASE_URL}{product}/_data_file_sizes.txt")
+        if b"region=" not in content:
+            raise ArchiveError(
+                "ESA's bulk server sent something that is not its list of files, perhaps a "
+                "notice. Try again later."
+            )
+        cache.replace(path, lambda temporary: temporary.write_bytes(content))
+
+    lines = cache.keep(path, make, lambda p: p.read_text("utf-8"), refresh).splitlines()
     return [line.split()[0].removeprefix("./") for line in lines if "region=" in line]
 
 
-def _index(product: str, source_id: int) -> list[dict]:
-    """Source range of every row group in this source's region. Footers only, then cached."""
-    files = _files(product)
+def _index(product: str, source_id: int, refresh: bool) -> tuple[list[dict], bool]:
+    """Source range of every row group in this source's region, and whether it was read now.
+
+    Reads the footers only, then keeps the result.
+    """
+    files = _files(product, refresh)
     region = region_of(source_id, {f.split("region=")[1].split("/")[0] for f in files})
     if region is None:
-        return []
+        return [], refresh
     path = cache.entry("bulk", f"{product.split('/')[-1]}_{region}.json")
-    if not path.exists():
+    fresh = []
+
+    def make() -> None:
         urls = [f"{BASE_URL}{product}/{f}" for f in files if f"region={region}/" in f]
         with ThreadPoolExecutor(CONNECTIONS) as pool:
             blocks = [b for found in pool.map(_blocks, urls) for b in found]
-        cache.replace(path, lambda temporary: temporary.write_text(json.dumps(blocks)))
-    return json.loads(path.read_text())
+        cache.replace(path, lambda temporary: temporary.write_text(json.dumps(blocks), "utf-8"))
+        fresh.append(True)
+
+    return cache.keep(path, make, lambda p: json.loads(p.read_text("utf-8")), refresh), bool(fresh)
 
 
 def _blocks(url: str) -> list[dict]:
@@ -136,13 +157,35 @@ def _read_block(block: dict, source_id: int, columns: list[str] | None) -> pa.Ta
     return pa.table({name: found[name] for name in names})
 
 
-def _http() -> requests.Session:
-    """One session per thread, retrying brief server failures."""
-    if not hasattr(_local, "session"):
-        retry = Retry(total=4, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])
-        _local.session = requests.Session()
-        _local.session.mount("https://", HTTPAdapter(max_retries=retry))
-    return _local.session
+def _get(url: str, span: str | None = None) -> tuple[bytes, dict]:
+    """Contents and headers of a file or of the bytes ``span``, asking again if that breaks off."""
+    headers = {"Accept-Encoding": "identity"} | ({"Range": f"bytes={span}"} if span else {})
+    problem = ""
+    for attempt in range(TRIES):
+        if attempt:
+            time.sleep(attempt)
+        try:
+            reply = _http().get(url, headers=headers, timeout=(15, 60))
+        except BROKEN as error:
+            problem = type(error).__name__
+            continue
+        if reply.status_code >= 400:
+            raise ArchiveError(f"ESA's bulk server answered HTTP {reply.status_code} for {url}.")
+        if span and reply.status_code != 206:
+            problem = "it ignored the request for a part of the file"
+        elif span and "-" in span[1:] and len(reply.content) != _length(span):
+            problem = "part of the answer is missing"
+        else:
+            return reply.content, reply.headers
+    raise ArchiveError(
+        f"ESA's bulk server cannot be read ({problem}). Check the internet connection or try "
+        f"again later. The file was {url}."
+    )
+
+
+def _length(span: str) -> int:
+    first, last = map(int, span.split("-"))
+    return last - first + 1
 
 
 class RangeReader(io.RawIOBase):
@@ -155,12 +198,8 @@ class RangeReader(io.RawIOBase):
         self.footer, self.size = self._fetch(f"-{FOOTER_BYTES}")
 
     def _fetch(self, span: str) -> tuple[bytes, int]:
-        headers = {"Range": f"bytes={span}", "Accept-Encoding": "identity"}
-        reply = _http().get(self.url, headers=headers, timeout=(15, 60))
-        reply.raise_for_status()
-        if reply.status_code != 206:
-            raise OSError(f"The server ignored the request for part of {self.url}. Try again.")
-        return reply.content, int(reply.headers["Content-Range"].split("/")[1])
+        content, headers = _get(self.url, span)
+        return content, int(headers["Content-Range"].split("/")[1])
 
     def readable(self) -> bool:
         return True
@@ -184,7 +223,5 @@ class RangeReader(io.RawIOBase):
             data = self.footer[start - footer_start : end - footer_start]
         else:
             data, _ = self._fetch(f"{start}-{end - 1}")
-        if len(data) != end - start:
-            raise OSError(f"Received an incomplete part of {self.url}. Try again.")
         self.position = end
         return data

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import least_squares
 
-from ..core import BANDS, BandSpectrum, RatioFit
+from ..core import BANDS, BandSpectrum, RatioFit, Result
 from ..dispersion import design_matrix
 from ..model.reduction import _g_integrals, reduce_transits
 from ..products.eclipses import depth_spectra
@@ -31,7 +31,6 @@ from .fit import (
     DUST_NEARBY,
     DUST_PER_KPC,
     METALLICITY_PRIOR,
-    MIN_PARALLAX_SNR,
     N_OPTICAL,
     PARSEC,
     R_SUN,
@@ -41,6 +40,8 @@ from .fit import (
     CoefficientData,
     StarModel,
     sample,
+    usable_parallax,
+    with_limits,
 )
 from .infrared import InfraredData
 from .orbit import hidden, limb_darkening, separation
@@ -74,7 +75,10 @@ RADIUS_RATIOS = (0.35, 0.6, 0.85, 1.0, 1.2, 1.7)  # of star 2 to star 1, to star
 NOT_SEEN = 0.01  # depth of an eclipse without spectra
 N_KEPT = 6  # starts of each kind that are followed to the end
 ECLIPSE_MISFIT = 0.025  # of the G light, more than in any well-behaved binary
+NEARLY_AS_GOOD = 4.5  # in log probability, 3 sigma: a separate solution this close is reported
 CLOSE = 0.25  # radius over semi-major axis above which a star is no longer a sphere
+COOLEST, HOTTEST = 4_000, 20_000  # K, where the temperatures were tested on known binaries
+UNUSUAL_MASS = 0.1  # dex. 3 of 95 test binaries lay beyond it, all 3 with fits wrong by over 10%
 
 # Errors, as fractions of the light.
 G_FLOOR = 0.002
@@ -92,8 +96,8 @@ SIZE_UNKNOWN = 0.025  # of both radii at once
 RATIO_UNKNOWN = 0.013  # of the ratio of the radii
 
 
-@dataclass
-class BinaryParameters:
+@dataclass(repr=False)
+class BinaryParameters(Result):
     """Posterior of both stars. ``summary`` holds medians and 68% limits.
 
     Star 1 is the one behind in the primary eclipse. In a circular orbit it is the hotter one.
@@ -101,7 +105,7 @@ class BinaryParameters:
 
     samples: dict[str, np.ndarray]
     summary: dict[str, tuple[float, float, float]]  # name -> median, low, high
-    best: np.ndarray  # in the order of NAMES
+    best: np.ndarray  # the solution nearest to the medians, in the order of NAMES
     model: BinaryModel
     fit: RatioFit
     warnings: list[str] = field(default_factory=list)
@@ -111,16 +115,17 @@ class BinaryParameters:
         return self.summary[name][0]
 
     def __str__(self) -> str:
-        rows = [f"{'':<14}{'Star 1':<24}Star 2"]
         both = (
             ("Temperature", "teff", 0, "K"),
             ("Radius", "radius", 3, "Rsun"),
             ("Luminosity", "luminosity", 3, "Lsun"),
             ("log g", "logg", 2, ""),
         )
+        cells = [["", "Star 1", "Star 2", ""]]
         for label, name, digits, unit in both:
-            cells = [self._text(f"{name}{k}", digits) for k in (1, 2)]
-            rows.append(f"{label:<14}{cells[0]:<24}{cells[1]:<24}{unit}".rstrip())
+            cells.append([label, *(self._text(f"{name}{k}", digits) for k in (1, 2)), unit])
+        wide = 2 + max(len(text) for row in cells for text in row[1:3])
+        rows = [f"{a:<14}{b:<{wide}}{c:<{wide}}{d}".rstrip() for a, b, c, d in cells]
         single = (
             ("Extinction A0", "a0", 3, "mag"),
             ("[M/H]", "metallicity", 2, ""),
@@ -133,9 +138,10 @@ class BinaryParameters:
             rows.append(f"{'Dust map A0':<14}{self.dust_map}, used in the fit")
         return "\n".join([*rows, *self.warnings])
 
+    __repr__ = __str__
+
     def _text(self, name: str, digits: int) -> str:
-        m, lo, hi = self.summary[name]
-        return f"{m:.{digits}f} +{hi - m:.{digits}f} -{m - lo:.{digits}f}"
+        return with_limits(self.summary[name], digits)
 
 
 class _Functions:
@@ -680,8 +686,7 @@ def fit_binary(
     """
     if not hasattr(fit.timebasis, "secondary_phase"):
         raise ValueError("fit the star with varixp.Eclipses first, so that both eclipses are known")
-    if parallax is not None and not parallax[0] > MIN_PARALLAX_SNR * parallax[1]:
-        parallax = None
+    parallax = usable_parallax(parallax)
     model = BinaryModel(
         spectra,
         fit,
@@ -705,20 +710,58 @@ def fit_binary(
         near = np.clip(near, model.low + STEPS, model.high - STEPS)
         possible = np.isfinite(model.log_probability(near)[0])
         starts.append(near if possible else p)
-    chain = sample(model.log_probability, starts, 0.01 * UNITS, n_steps, rng)
+    chain = sample(model.log_probability, starts, 0.01 * UNITS, n_steps, rng, solutions)
     flat = chain[n_steps // 3 :: 5].reshape(-1, len(NAMES))
+    low, middle, high = np.percentile(flat, [16, 50, 84], axis=0)
+    away = np.sum(((flat - middle) / np.maximum(high - low, 1e-9)) ** 2, axis=1)
+    typical = flat[away.argmin()]  # one solution for the figure, the same as in the table
     samples = _physical(model, _widened(flat, rng))
     summary = {}
     for name, values in samples.items():
         low, middle, high = np.percentile(values, [16, 50, 84])
         summary[name] = (float(middle), float(low), float(high))
-    out = BinaryParameters(samples, summary, solutions[0], model, fit)
+    out = BinaryParameters(samples, summary, typical, model, fit)
     out.warnings += _warnings(out)
+    ratio = solutions[0][3] - solutions[0][2]
+    if not np.ptp(flat[:, 3] - flat[:, 2]) > 0 or not _within(ratio, flat[:, 3] - flat[:, 2]):
+        out.warnings.append(
+            f"The single best fit has a ratio of radii of {np.exp(ratio):.2f}, outside the range "
+            "above, so the stars may be the other way round."
+        )
+    if (rival := _rival(model, solutions, flat)) is not None:
+        other = _physical(model, rival[None])
+        less = np.exp(model.log_probability(solutions[0])[0] - model.log_probability(rival)[0])
+        out.warnings.append(
+            f"Another solution is only {less:.0f} times less likely: {other['teff1'][0]:.0f} and "
+            f"{other['teff2'][0]:.0f} K, {other['radius1'][0]:.2f} and {other['radius2'][0]:.2f} "
+            "Rsun. The ranges above leave it out, but no model is perfect. Velocities can decide."
+        )
     return out
+
+
+def _rival(model: BinaryModel, solutions: list[np.ndarray], flat: np.ndarray) -> np.ndarray | None:
+    """The best solution far outside the printed ratios of radii, if it is nearly as good."""
+    low, high = np.percentile(flat[:, 3] - flat[:, 2], [16, 84])
+    far = max(high - low, 0.25)
+    enough = model.log_probability(solutions[0])[0] - NEARLY_AS_GOOD
+    for p in solutions[1:]:
+        ratio = p[3] - p[2]
+        if max(low - ratio, ratio - high) > far and model.log_probability(p)[0] > enough:
+            return p
+    return None
+
+
+def _within(value: float, samples: np.ndarray) -> bool:
+    low, high = np.percentile(samples, [0.5, 99.5])
+    return low <= value <= high
 
 
 def _warnings(pair: BinaryParameters) -> list[str]:
     out, model = [], pair.model
+    if min(pair["teff1"], pair["teff2"]) < COOLEST:
+        out.append(f"A star is below {COOLEST:,} K, where the model atmospheres are off.")
+    if max(pair["teff1"], pair["teff2"]) > HOTTEST:
+        out.append(f"A star is above {HOTTEST:,} K, where Gaia's spectra say less about it.")
     first, second = model._depths(model.secondary)
     middle = model.predict(pair.best, g_time=np.array([model.epoch]))["g"][0, 0]
     first = max(first, 1 - middle)  # there may be no spectrum in the middle
@@ -765,12 +808,25 @@ def _warnings(pair: BinaryParameters) -> list[str]:
             f"The model misses the brightness inside the eclipses by about {100 * miss:.0f}%. "
             "Stars that nearly touch, spots or a third star would do this."
         )
+    if abs(excess := mass_excess(pair)) > UNUSUAL_MASS:
+        more = "heavier" if excess > 0 else "lighter"
+        out.append(
+            f"The orbit needs stars that are {abs(10**excess - 1):.0%} {more} than usual for their "
+            "temperatures and radii. Either they have exchanged mass, or some of the values, the "
+            "parallax or the period are wrong."
+        )
     if model.single.model_error > 0.08:
         out.append(
             f"The best model misses the spectrum by about {100 * model.single.model_error:.0f}%, "
             "so the parameters may be wrong. A third star would do this."
         )
     return out
+
+
+def mass_excess(pair: BinaryParameters) -> float:
+    """Total mass that the orbit needs, relative to what such stars usually weigh, in dex."""
+    masses = [usual_mass(np.log10(pair[f"teff{k}"]), np.log10(pair[f"radius{k}"])) for k in (1, 2)]
+    return float(np.log10((pair["mass1"] + pair["mass2"]) / np.sum(10 ** np.array(masses))))
 
 
 def _third_light(fit: RatioFit, secondary: float | None) -> bool:

@@ -48,6 +48,8 @@ def write_report(
     path.parent.mkdir(parents=True, exist_ok=True)
     source = info.get("source_id")
     title = f"Gaia DR4 {source}" if source is not None else "VariXP report"
+    if info.get("name"):
+        title = f"{info['name']} ({title})" if source is not None else str(info["name"])
     sections = [_animation(animation)] if animation else []
     sections += [_figure(i, name, fig) for i, (name, fig) in enumerate(figures.items())]
     sections += [_table(name, table) for name, table in (tables or {}).items()]
@@ -79,7 +81,7 @@ def _shuffles(verdict: Verdict) -> str:
 
 def plain_words(verdict: Verdict) -> tuple[str, str]:
     """The verdict as a heading and a short paragraph for someone new to the method."""
-    seen = f"Gaia observed it {verdict.n_transits} times, in {verdict.n_visits} separate visits."
+    seen = f"The test used {verdict.n_transits} transits, in {verdict.n_visits} separate visits."
     if verdict.supported:
         head = "The colour of this star changes"
         test = (
@@ -127,7 +129,7 @@ def _verdict(verdict: Verdict) -> str:
 def _facts(info: dict) -> str:
     items = []
     for key, value in info.items():
-        if key == "source_id" or value is None or isinstance(value, (dict, list, tuple)):
+        if key in ("source_id", "name") or value is None or isinstance(value, (dict, list, tuple)):
             continue
         number = isinstance(value, (int, float, np.number)) and not isinstance(value, bool)
         if number and not np.isfinite(value):
@@ -167,9 +169,10 @@ def _animation(path) -> str:
 
 def _table(name: str, table) -> str:
     frame = table if isinstance(table, pd.DataFrame) else pd.DataFrame(table)
+    count = f" ({len(frame)} rows)" if len(frame) > 20 else ""
     html = frame.to_html(index=False, border=0, na_rep="", float_format=lambda v: f"{v:.5g}")
     return (
-        f'<section class="card"><details><summary>{escape(name)} ({len(frame)} rows)</summary>'
+        f'<section class="card"><details><summary>{escape(name)}{count}</summary>'
         f'<div class="scroll">{html}</div></details></section>'
     )
 
@@ -183,11 +186,12 @@ def _figure(index: int, name: str, fig) -> str:
     )
     width = round(fig.get_figwidth() * 96)
     return (
-        f'<section class="card"><h2>{escape(name)}</h2>'
-        f'<figure tabindex="0" style="max-width:{width}px" aria-label="{escape(name)}. '
+        f'<section class="card"><h2>{escape(name)}</h2><div class="wide">'
+        f'<figure tabindex="0" style="max-width:{width}px;--full:{width}px" '
+        f'aria-label="{escape(name)}. '
         f'Arrow keys read values.">{_svg(fig, f"f{index}-")}'
         '<i class="hair" hidden></i><div class="tip" role="status" hidden></div>'
-        f'<script type="application/json">{data}</script></figure></section>'
+        f'<script type="application/json">{data}</script></figure></div></section>'
     )
 
 
@@ -296,6 +300,8 @@ table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 th,td{padding:4px 12px 4px 0;text-align:right;border-bottom:1px solid var(--e7e7e7);
  white-space:nowrap}
 th{position:sticky;top:0;background:var(--ffffff)}footer{padding-bottom:32px;font-size:13px}
+@media(max-width:760px){.wide{overflow-x:auto}.wide figure{min-width:min(700px,var(--full))}
+ .verdict,.card{padding:16px}main,header,footer{padding:0 12px}}
 @media print{.card{break-inside:avoid}}
 """
 

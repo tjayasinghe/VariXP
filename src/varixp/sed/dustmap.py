@@ -15,26 +15,21 @@ import hashlib
 import shutil
 import sys
 import tempfile
-import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 import h5py
 import numpy as np
-import requests
 from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy_healpix import HEALPix
-from requests.exceptions import ChunkedEncodingError
 from scipy.special import expit
-from tqdm.auto import tqdm
 
-from .. import calibration
 from ..io import cache
-from ..io.bulk import _http
+from ..io.schema import source_number
+from ..io.transfer import download, one_at_a_time
 from .dust import extinction_curve
 
 # The first 29 bits of a Gaia source_id name a pixel of 0.9 arcmin on the sky, in equatorial order.
@@ -45,7 +40,6 @@ URL = f"https://github.com/Grapeknight/dustmaps3d/releases/download/v3/{NAME}"
 SHA256 = "2baa6d2529b880c84800ef64718abbcc44bdbe4fd8a8261beeb2e9b129a14f01"
 FILE_NAME = "dust_map_wang2025_v3.h5"
 DISK = 1.8e9  # bytes needed while the map is unpacked
-BLOCK = 1 << 20  # bytes
 WORK = "dust_map_setup_"  # start of the name of the temporary folder
 NOTICE = (
     "VariXP is setting up the 3D dust map of Wang et al. (2025). This happens once: 421 MB from "
@@ -70,6 +64,9 @@ WALL = 0.01  # kpc, thickness of the wall of the local bubble
 N_DRAWS = 200
 ZERO_ERROR = 0.01  # mag in E(B-V), offsets between the surveys behind the map
 SCALE_ERROR = 0.06  # R_V differs by about 0.18 from one line of sight to another
+GOOD_PARALLAX = 10  # times its error. Below this, 1/parallax is a poor distance
+FARTHEST = 100.0  # kpc
+MISSING = 0.02  # mag in E(B-V) behind the last star of the map that may be neglected
 
 
 @dataclass(frozen=True)
@@ -82,7 +79,7 @@ class MapExtinction:
 
     value: float
     error: float
-    beyond: bool  # the star may lie behind the last star of the map, so dust may be missing
+    beyond: bool  # the star may lie behind the last star of the map, and dust may be missing
 
     def __iter__(self):
         return iter((self.value, self.error))
@@ -97,7 +94,7 @@ class NoDustMap(OSError):
 
 def dust_map_path() -> Path:
     """Where VariXP keeps its copy of the dust map. The file may not exist yet."""
-    return calibration.HOME / FILE_NAME
+    return cache.home() / FILE_NAME
 
 
 def download_dust_map(source: str | Path = URL) -> Path:
@@ -107,7 +104,19 @@ def download_dust_map(source: str | Path = URL) -> Path:
     with the path of ``data_v3.fits.gz`` as ``source`` if you have that file.
     """
     path = dust_map_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    with one_at_a_time(_lock_path()) as locked:
+        if locked:  # what is left of others is from processes that were killed
+            for left_over in path.parent.glob(f"{WORK}*"):
+                shutil.rmtree(left_over, ignore_errors=True)
+        _set_up(source, path)
+    return path
+
+
+def _lock_path() -> Path:
+    return cache.folder(cache.home()) / f"{Path(FILE_NAME).stem}.lock"
+
+
+def _set_up(source: str | Path, path: Path) -> None:
     if (free := shutil.disk_usage(path.parent).free) < DISK:
         raise OSError(
             f"the dust map needs {DISK / 1e9:.1f} GB of free disk space for a minute, "
@@ -116,38 +125,15 @@ def download_dust_map(source: str | Path = URL) -> Path:
     with tempfile.TemporaryDirectory(prefix=WORK, dir=path.parent) as folder:
         packed, table = Path(folder) / NAME, Path(folder) / "map.fits"
         if str(source).startswith("http"):
-            _fetch(str(source), packed)
+            download(str(source), packed, "Dust map")
         else:
-            packed = Path(source)
+            packed = Path(source).expanduser()
         with packed.open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != SHA256:
                 raise ValueError(f"{source} is not the file VariXP was tested with ({NAME}, v3)")
         with gzip.open(packed) as file, table.open("wb") as out:
             shutil.copyfileobj(file, out, 1 << 22)
         write_map(lambda: _blocks(table), path)
-    return path
-
-
-def _fetch(url: str, path: Path) -> None:
-    """Download with a progress bar. After a broken connection, go on from where it stopped."""
-    bar = tqdm(desc="Dust map", unit="B", unit_scale=True, mininterval=1)
-    with path.open("wb") as file, bar:
-        while True:
-            start = file.tell()
-            try:
-                headers = {"Range": f"bytes={start}-"} if start else {}
-                with _http().get(url, headers=headers, stream=True, timeout=(15, 60)) as reply:
-                    reply.raise_for_status()
-                    if start and reply.status_code != 206:
-                        raise OSError(f"{url} cannot continue a broken download")
-                    bar.total = start + int(reply.headers.get("Content-Length", 0)) or None
-                    for block in reply.iter_content(BLOCK):
-                        file.write(block)
-                        bar.update(len(block))
-                return
-            except (requests.ConnectionError, requests.Timeout, ChunkedEncodingError):
-                if file.tell() == start:
-                    raise
 
 
 def _blocks(table: Path) -> Iterator[np.ndarray]:
@@ -208,48 +194,28 @@ def _ready_map() -> Path:
     if _problem:
         raise NoDustMap(_problem)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _one_at_a_time(path.with_suffix(".lock")):
+        with one_at_a_time(_lock_path()):
             if not path.is_file():  # another process may have made it in the meantime
-                for left_over in path.parent.glob(f"{WORK}*"):  # its process was killed
-                    shutil.rmtree(left_over, ignore_errors=True)
                 print(NOTICE.format(path.parent), file=sys.stderr)
                 download_dust_map()
     except (OSError, ValueError) as error:
-        failed = isinstance(error, requests.RequestException)
+        reason = str(error).rstrip(".")
         _problem = (
-            f"The dust map could not be set up: {'the download failed' if failed else error}. "
-            "`varixp dust-map --download` tries again."
+            f"The dust map could not be set up: {reason}. `varixp dust-map --download` tries again."
         )
         raise NoDustMap(_problem) from error
     return path
 
 
-@contextmanager
-def _one_at_a_time(path: Path) -> Iterator[None]:
-    """Make other processes wait. The system frees the lock if this process dies."""
-    with path.open("ab") as file:
-        if sys.platform == "win32":
-            import msvcrt
-
-            while True:
-                try:
-                    msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except PermissionError:  # another process has it
-                    time.sleep(0.5)
-        else:
-            import fcntl
-
-            with suppress(OSError):  # some network drives have no locks
-                fcntl.flock(file, fcntl.LOCK_EX)
-        yield
-
-
 def _sightlines(ra, dec) -> dict[str, np.ndarray]:
     """The map's description of each line of sight, one value per position."""
     place = SkyCoord(np.atleast_1d(ra) * u.deg, np.atleast_1d(dec) * u.deg).galactic
-    with h5py.File(_ready_map()) as file:
+    path = _ready_map()
+    try:
+        file = h5py.File(path)
+    except OSError as error:
+        raise NoDustMap(f"{path} is damaged. Run `varixp dust-map --download`.") from error
+    with file:
         pixels = HEALPix(nside=round(np.sqrt(len(file["sightline"]) / 12)), order="ring")
         pixel, back = np.unique(pixels.lonlat_to_healpix(place.l, place.b), return_inverse=True)
         row, again = np.unique(file["sightline"][pixel], return_inverse=True)
@@ -259,7 +225,7 @@ def _sightlines(ra, dec) -> dict[str, np.ndarray]:
 
 def position(source_id: int) -> tuple[float, float]:
     """Right ascension and declination in degrees that a Gaia source_id holds, to about 1 arcmin."""
-    lon, lat = GAIA_PIXELS.healpix_to_lonlat(int(source_id) // GAIA_SHIFT)
+    lon, lat = GAIA_PIXELS.healpix_to_lonlat(source_number(source_id) // GAIA_SHIFT)
     return float(lon.deg), float(lat.deg)
 
 
@@ -304,15 +270,31 @@ def a0_per_reddening(rv: float = 3.1) -> float:
 def map_extinction(
     ra: float, dec: float, parallax: tuple[float, float], rv: float = 3.1
 ) -> MapExtinction:
-    """A0 at a star's position and distance. ``parallax`` is ``(value, error)`` in mas."""
-    rng = np.random.default_rng(0)
-    draws = parallax[0] + parallax[1] * np.r_[0, rng.standard_normal(N_DRAWS)]
-    distance = 1 / np.maximum(draws, 0.1 * parallax[0])
+    """A0 at a star's position and distance. ``parallax`` is ``(value, error)`` in mas.
+
+    A parallax below 10 times its error gives the average over all distances that it allows. Away
+    from the Milky Way's plane that is a good answer too, because all the dust lies nearby.
+    """
+    known = parallax[0] > GOOD_PARALLAX * parallax[1]
+    if known:
+        rng = np.random.default_rng(0)
+        draws = parallax[0] + parallax[1] * np.r_[0, rng.standard_normal(N_DRAWS)]
+        distance = 1 / np.maximum(draws, 0.1 * parallax[0])
+    else:  # to 2 errors on either side
+        nearest = 1 / (max(parallax[0], 0) + 2 * parallax[1])
+        farthest = 1 / max(parallax[0] - 2 * parallax[1], 1 / FARTHEST)
+        distance = np.geomspace(min(nearest, farthest), farthest, N_DRAWS)
     s = {name: np.repeat(v, len(distance)) for name, v in _sightlines(ra, dec).items()}
-    value = _along(s, distance)
-    parts = value[1:].std(), _scatter(s, distance)[0], ZERO_ERROR, SCALE_ERROR * value[0]
-    error = np.linalg.norm(parts)
+    along, scatter = _along(s, distance), _scatter(s, distance)
+    if known:
+        value, scatter = along[0], scatter[0]
+    else:  # behind all the dust, distant stars scatter by their own errors and not by dust
+        path = np.geomspace(min(0.1, farthest), farthest, N_DRAWS)
+        value = along.mean()
+        scatter = _scatter(s, path)[_along(s, path) >= value - ZERO_ERROR].min(initial=scatter[0])
+    error = np.linalg.norm([along[1:].std(), scatter, ZERO_ERROR, SCALE_ERROR * value])
+    last = FARTHEST if known else farthest
+    rest = _along(s, np.full(len(distance), last)) - _along(s, s["max_distance"])
+    beyond = rest[0] > MISSING and not (known and distance[0] <= s["max_distance"][0])
     scale = a0_per_reddening(rv)
-    return MapExtinction(
-        float(scale * value[0]), float(scale * error), bool(distance[0] > s["max_distance"][0])
-    )
+    return MapExtinction(float(scale * value), float(scale * error), bool(beyond))

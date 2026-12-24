@@ -1,0 +1,32 @@
+name: Something is wrong
+description: A crash, a wrong number or a misleading figure
+labels: [bug]
+body:
+  - type: input
+    id: star
+    attributes:
+      label: Star
+      description: Gaia DR4 number or name
+      placeholder: Gaia DR4 203551385701760
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you run?
+      description: The command, or the few lines of Python
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: Paste the full error. For a wrong number, say what you compared with.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `varixp --version`, your Python version and operating system
+    validations:
+      required: true

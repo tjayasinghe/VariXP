@@ -1,174 +1,455 @@
-"""Command line: ``varixp report 203551385701760``."""
+"""Command line: ``varixp report "IQ Per"``."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import warnings
 from pathlib import Path
+
+from . import __version__
+
+EXAMPLES = """examples:
+  varixp demo                                try it on a star that comes with VariXP
+  varixp info "IQ Per"                       what Gaia knows about a star
+  varixp report "IQ Per"                     figure and report of its change of colour
+  varixp report 4285195248971297920 --smooth a star without a period
+  varixp binary "IQ Per"                     both stars of an eclipsing binary
+  varixp batch stars.txt --parameters        many stars, one table
+
+A star is a name, a Gaia DR4 number, "Gaia DR3 <number>" or a position in quotes,
+such as "03:59:44.7 +48:09:04"."""
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="varixp", description="Time-resolved spectroscopy with Gaia DR4 epoch XP spectra."
+        prog="varixp",
+        description="Time-resolved spectroscopy with Gaia DR4 epoch XP spectra.",
+        epilog=EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--version", action="version", version=f"VariXP {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    report = commands.add_parser("report", help="fit a star and write figures and a report")
-    report.add_argument("source_id")
-    report.add_argument("--period", type=float, help="days (default: from the DR4 catalogue)")
-    report.add_argument(
-        "--epoch", type=float, help="time of phase zero, days (default: deepest minimum)"
+    # What several commands have in common.
+    out = argparse.ArgumentParser(add_help=False)
+    out.add_argument("--out", type=Path, default=Path("."), help="output folder (default: here)")
+    out.add_argument(
+        "--format", choices=("png", "pdf", "svg"), default="png", help="of figures (default: png)"
     )
-    report.add_argument(
-        "--from", dest="origin", default="auto", help="auto, archive, bulk or a local file"
+    star = argparse.ArgumentParser(add_help=False)
+    star.add_argument("star", nargs="+", help="name, Gaia number or position")
+    star.add_argument(
+        "--from",
+        dest="origin",
+        default="auto",
+        metavar="SOURCE",
+        help="auto (default), archive, bulk or a local file",
     )
-    report.add_argument("--out", type=Path, default=Path("."), help="output folder")
-    report.add_argument("--no-animation", action="store_true")
-    report.add_argument(
-        "--smooth",
-        nargs="?",
-        const="auto",
-        metavar="DAYS",
-        help="for stars without a period: smooth change, on a timescale chosen from the data",
+    star.add_argument(
+        "--ignore-dpac-masks", action="store_true", help="keep samples that ESA masked as outliers"
     )
-    report.add_argument(
-        "--ignore-dpac-masks", action="store_true", help="keep samples that DPAC masked"
-    )
-
-    period = commands.add_parser("period", help="search for periods in brightness and colour")
-    period.add_argument("source_id")
-    period.add_argument("--from", dest="origin", default="auto")
-    period.add_argument("--out", type=Path, default=Path("."))
-
-    parameters = commands.add_parser(
-        "parameters", help="temperature, extinction, radius and luminosity"
-    )
-    parameters.add_argument("source_id")
-    parameters.add_argument("--from", dest="origin", default="auto")
-    parameters.add_argument("--out", type=Path, default=Path("."))
-    parameters.add_argument(
-        "--cycle", action="store_true", help="also follow them through the catalogue period"
-    )
-    parameters.add_argument(
+    period, period_or_smooth = _pattern(smooth=False), _pattern(smooth=True)
+    dust = argparse.ArgumentParser(add_help=False)
+    dust.add_argument(
         "--extinction",
         nargs=2,
         type=float,
         metavar=("A0", "ERROR"),
         help="known extinction in magnitudes (default: from the 3D dust map)",
     )
+    dust.add_argument("--no-dust-map", action="store_true", help="let the spectrum decide")
 
-    parameters.add_argument("--no-dust-map", action="store_true", help="let the spectrum decide")
+    def command(name: str, text: str, *parents):
+        return commands.add_parser(name, help=text, description=text, parents=parents)
 
-    binary = commands.add_parser("binary", help="both stars of an eclipsing binary")
-    binary.add_argument("source_id")
-    binary.add_argument("--from", dest="origin", default="auto")
-    binary.add_argument("--out", type=Path, default=Path("."))
+    command("demo", "analyse a star that comes with VariXP, without any download", out)
+    command("info", "what Gaia knows about a star", star)
+
+    report = command(
+        "report", "fit a star and write a figure and a report", star, period_or_smooth, out
+    )
+    report.add_argument(
+        "--parameters", action="store_true", help="also temperatures, radii and luminosities"
+    )
+    report.add_argument("--no-animation", action="store_true", help="leave out the film")
+    report.add_argument(
+        "--tables", action="store_true", help="also write the numbers, as ECSV tables"
+    )
+
+    command("period", "search for periods in brightness and colour", star, out)
+
+    line = command("line", "strength of a spectral line through time", star, period, out)
+    line.add_argument(
+        "--line",
+        dest="centre",
+        default="H alpha",
+        metavar="LINE",
+        help='wavelength in nm, or a name such as "Ca II triplet" (default: H alpha)',
+    )
+
+    parameters = command(
+        "parameters", "temperature, extinction, radius and luminosity", star, period, dust, out
+    )
+    parameters.add_argument("--cycle", action="store_true", help="also follow them with phase")
+
+    binary = command("binary", "both stars of an eclipsing binary", star, period, dust, out)
+    binary.add_argument(
+        "--duration",
+        type=_positive,
+        metavar="CYCLES",
+        help="full width of an eclipse, with --period (default: found from the data)",
+    )
     binary.add_argument(
         "--double-period", action="store_true", help="use twice the period in the DR4 catalogue"
     )
-    binary.add_argument(
-        "--extinction",
-        nargs=2,
-        type=float,
-        metavar=("A0", "ERROR"),
-        help="known extinction in magnitudes (default: from the 3D dust map)",
+
+    batch = command("batch", "analyse many stars and write one table")
+    batch.add_argument(
+        "stars",
+        nargs="+",
+        help="a text file with one star per line, a table (CSV or ECSV) with a column source_id or "
+        "name, or the stars themselves",
     )
+    batch.add_argument("--out", type=Path, default=Path("results"), help="default: results")
+    batch.add_argument(
+        "--workers",
+        type=int,
+        default=4,
+        help="processes, at most 12, or 6 with --parameters or --binary (default: 4)",
+    )
+    batch.add_argument("--parameters", action="store_true", help="also temperatures and radii")
+    batch.add_argument("--binary", action="store_true", help="also both stars of each binary")
+    batch.add_argument("--figures", action="store_true", help="also figures and reports")
+    batch.add_argument(
+        "--smooth", action="store_true", help="fit a smooth change where no period is known"
+    )
+    batch.add_argument("--refresh", action="store_true", help="do finished stars again")
+    batch.add_argument("--from", dest="origin", default="auto", metavar="SOURCE")
+    batch.add_argument("--ignore-dpac-masks", action="store_true")
 
-    binary.add_argument("--no-dust-map", action="store_true", help="let the spectrum decide")
+    calibration = command("calibration", "show, set or download ESA's calibration file")
+    calibration.add_argument("--set", dest="path", type=Path, help="use this copy from now on")
+    calibration.add_argument("--download", action="store_true", help="get it from ESA (1.9 GB)")
 
-    dust = commands.add_parser("dust-map", help="show or download the 3D dust map")
-    dust.add_argument(
+    dust_map = command("dust-map", "show or download the 3D dust map")
+    dust_map.add_argument(
         "--download",
         nargs="?",
         const="",
         metavar="FILE",
         help="get it now (421 MB from GitHub), or read a copy of data_v3.fits.gz that you have",
     )
-
-    calibration = commands.add_parser("calibration", help="show, set or download the ESA file")
-    calibration.add_argument("--set", dest="path", type=Path)
-    calibration.add_argument("--download", action="store_true", help="1.9 GB from ESA")
     return parser
 
 
-def run(args: argparse.Namespace) -> None:
+def _pattern(smooth: bool) -> argparse.ArgumentParser:
+    """The options that say how the star changes."""
+    parser = argparse.ArgumentParser(add_help=False)
+    how = parser.add_mutually_exclusive_group()
+    how.add_argument(
+        "--period", type=_positive, metavar="DAYS", help="default: from the DR4 catalogue"
+    )
+    if smooth:
+        how.add_argument(
+            "--smooth",
+            nargs="?",
+            const="auto",
+            type=_timescale,
+            metavar="DAYS",
+            help="for stars without a period: smooth change, on a timescale chosen from the data",
+        )
+    parser.add_argument(
+        "--epoch",
+        type=float,
+        metavar="DAYS",
+        help="time of phase zero, for a binary the middle of an eclipse, BJD(TCB) - 2455197.5 "
+        "(default: the deepest minimum)",
+    )
+    return parser
+
+
+def _timescale(text: str) -> float | str:
+    if text == "auto":
+        return text
+    try:
+        float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a number of days. Put the star first"
+        ) from None
+    return _positive(text)
+
+
+def _positive(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"{text} is not above zero")
+    if value > 1e6:  # a Gaia number is not a period
+        raise argparse.ArgumentTypeError(f"{text} is too large. Put the star first")
+    return value
+
+
+# ------------------------------------------------------------------------------- the commands
+
+
+def _calibration(args) -> None:
     import varixp as vx
 
-    if args.command == "calibration":
-        if args.path:
-            vx.set_calibration(args.path)
-        elif args.download:
-            vx.download_calibration()
-        print(vx.find_calibration())
-        return
-    if args.command == "dust-map":
-        if args.download is not None:
-            vx.download_dust_map(*filter(None, [args.download]))
-        path = vx.sed.dustmap.dust_map_path()
-        if not path.is_file():
-            raise FileNotFoundError(
-                "no dust map yet. The first fit that needs it downloads it (421 MB), or run "
-                "`varixp dust-map --download` now"
-            )
-        print(path)
-        return
-    star = vx.load(
-        args.source_id,
-        source=args.origin,
-        dpac_masks=not getattr(args, "ignore_dpac_masks", False),
-    )
-    args.out.mkdir(parents=True, exist_ok=True)
-    stem = args.out / f"gaia_dr4_{star.source_id}"
-    if args.command == "period":
-        result = star.periodogram()
-        vx.plot.save(vx.plot.plot_periodogram(result), f"{stem}_periodogram.png")
-        print(f"Best period: {1 / result.best_frequency:.6f} d")
-        for frequency, why in result.aliases:
-            print(f"  check {1 / frequency:.6f} d: {why}")
-        return
-    if args.command == "parameters":
-        found = star.parameters(extinction=_extinction(args))
-        print(found)
-        figure = vx.plot.plot_parameters(found, star.esa_parameters)
-        print(vx.plot.save(figure, f"{stem}_parameters.png"))
-        if args.cycle:
-            cycle = star.fit().parameters(found)
-            print(cycle)
-            print(vx.plot.save(vx.plot.plot_cycle(cycle), f"{stem}_cycle.png"))
-        return
-    if args.command == "binary":
-        basis = star.timebasis()
-        if not isinstance(basis, vx.Eclipses):
-            raise ValueError(f"DR4 does not list Gaia DR4 {star.source_id} as an eclipsing binary")
-        pair = star.fit(basis.doubled() if args.double_period else basis).binary_parameters(
-            extinction=_extinction(args)
+    if args.path:
+        vx.set_calibration(args.path)
+    elif args.download:
+        vx.download_calibration()
+    print(vx.find_calibration())
+
+
+def _dust_map(args) -> None:
+    import varixp as vx
+
+    if args.download is not None:
+        vx.download_dust_map(*filter(None, [args.download]))
+    path = vx.sed.dustmap.dust_map_path()
+    if not path.is_file():
+        raise FileNotFoundError(
+            "no dust map yet. The first fit that needs it downloads it (421 MB), or run "
+            "`varixp dust-map --download` now"
         )
-        print(pair)
-        print(vx.plot.save(vx.plot.plot_binary(pair), f"{stem}_binary.png"))
-        return
-    basis = star.periodic(args.period, args.epoch) if args.period else None
-    if args.smooth:
-        basis = vx.Smooth(args.smooth if args.smooth == "auto" else float(args.smooth))
-    result = star.fit(basis)
+    print(path)
+
+
+def _demo(args) -> None:
+    import varixp as vx
+
+    star = vx.sample()
+    print(f"{star.label}, an eclipsing binary, seen {star.n_transits} times by Gaia.\n")
+    _write_report(star.fit(), args, tables=True)
+    print('\nNow try your own star: varixp report "IQ Per"')
+
+
+def _info(args) -> None:
+    star = _load(args)
+    known, lines = star.summary, [("Star", star.label)]
+    if "ra" in known:
+        lines.append(("Position", f"{known['ra']:.6f} {known['dec']:+.6f} deg (ICRS, 2017.5)"))
+    if known.get("phot_g_mean_mag") is not None:
+        colour = known.get("bp_rp")
+        lines.append(
+            ("Brightness", f"G = {known['phot_g_mean_mag']:.2f}")
+            if colour is None
+            else ("Brightness", f"G = {known['phot_g_mean_mag']:.2f}, BP - RP = {colour:.2f}")
+        )
+    if star.parallax:
+        lines.append(("Parallax", "{:.3f} +/- {:.3f} mas".format(*star.parallax)))
+    for row in star.variability:
+        text = row["kind"] + (f" ({row['class']})" if row.get("class") else "")
+        lines.append(("DR4 lists", text + (f", {row['period']:.7g} d" if row["period"] else "")))
+    if not star.variability:
+        lines.append(("DR4 lists", "nothing in the variability tables"))
+    names = {"teff": "{:.0f} K", "radius": "{:.2f} Rsun", "luminosity": "{:.3g} Lsun"}
+    esa = [
+        form.format(star.esa_parameters[k]) for k, form in names.items() if k in star.esa_parameters
+    ]
+    if esa:
+        lines.append(("ESA's values", ", ".join(esa)))
+    lines.append(("Epoch spectra", f"{star.n_transits} transits"))
+    print("\n".join(f"{name:<15}{text}" for name, text in lines))
+
+
+def _report(args) -> None:
+    import varixp as vx
+
+    star = _load(args)
+    basis = vx.Smooth(args.smooth) if args.smooth else _given_period(star, args)
+    options = {"animation": not args.no_animation, "parameters": args.parameters}
+    _write_report(star.fit(basis), args, args.tables, **options)
+
+
+def _given_period(star, args):
+    """The pattern of ``--period`` and ``--epoch``, or None for that of the catalogue."""
+    return star.timebasis(args.period, args.epoch) if args.period else None
+
+
+def _write_report(result, args, tables: bool, **options) -> None:
+    stem = _stem(args, result.source)
     print(result.verdict)
-    result.dashboard(f"{stem}.png")
-    print(result.report(f"{stem}.html", animation=not args.no_animation))
+    print(f"\nFigure:  {_save(result.dashboard(), args, stem)}")
+    print(f"Report:  {result.report(f'{stem}.html', **options)}")
+    if tables:
+        print(f"Tables:  {result.export(stem)[0].parent}")
 
 
-def _extinction(args: argparse.Namespace) -> tuple[float, float] | str | None:
+def _period(args) -> None:
+    star = _load(args)
+    result = star.periodogram()
+    if result.false_alarm > CONVINCING:
+        print("No convincing period. The best of them:")
+    period, name = 1 / result.best_frequency, " ".join(args.star)
+    print(f"Best period: {period:.7g} d (false-alarm probability {result.false_alarm:.1g})")
+    for frequency, why in result.aliases:
+        print(f"  check {1 / frequency:.7g} d: {why}")
+        if "probably the true one" in why:
+            period = 1 / frequency
+    if result.trend:
+        print("Gaia saw less than two such cycles, so this may be a trend or an outburst instead.")
+    listed = _listed_period(star)
+    if listed:
+        print(f"Gaia DR4 lists {listed:.7g} d, which VariXP uses if you give no other period.")
+    print(f"\nFigure:  {_save(result, args, f'{_stem(args, star)}_periodogram')}")
+    if result.false_alarm > CONVINCING:
+        return
+    candidates = [result.best_frequency, *(frequency for frequency, _ in result.aliases)]
+    if result.trend:
+        options = " --smooth"
+    elif listed and any(abs(listed * f - 1) < SAME_PERIOD for f in candidates):
+        options = ""
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            options = f" --period {star.refine_period(period)[0]:.9g}"
+    print(f'Next:    varixp report "{name}"{options}')
+
+
+def _listed_period(star) -> float | None:
+    """The period in Gaia's own tables, if they can be reached and hold one."""
+    try:
+        return getattr(star.timebasis(), "period", None)
+    except (LookupError, OSError):
+        return None
+
+
+def _line(args) -> None:
+    star = _load(args)
+    curve = star.line(args.centre, timebasis=_given_period(star, args))
+    stem = f"{_stem(args, star)}_{curve.name.replace(' ', '_')}"
+    print(f"{curve}\n\nFigure:  {_save(curve, args, stem)}\nTable:   {curve.save(f'{stem}.ecsv')}")
+
+
+def _parameters(args) -> None:
+    star = _load(args)
+    found = star.parameters(extinction=_extinction(args))
+    print(found)
+    figure = found.plot(esa=star.esa_parameters)
+    print(f"\nFigure:  {_save(figure, args, f'{_stem(args, star)}_parameters')}")
+    if args.cycle or args.period:
+        cycle = star.fit(_given_period(star, args)).parameters(found)
+        print(f"\n{cycle}\n\nFigure:  {_save(cycle, args, f'{_stem(args, star)}_cycle')}")
+
+
+def _binary(args) -> None:
+    import varixp as vx
+
+    star = _load(args)
+    if args.period:
+        basis = star.eclipses(args.period, args.epoch, args.duration)
+    else:
+        try:
+            basis = star.timebasis()
+        except LookupError:
+            basis = None
+        if not isinstance(basis, vx.Eclipses):
+            raise ValueError(
+                f"DR4 does not list {star.label} as an eclipsing binary. If it is one, give its "
+                "period with --period."
+            )
+        basis = basis.doubled() if args.double_period else basis
+    pair = star.fit(basis).binary_parameters(extinction=_extinction(args))
+    print(f"{pair}\n\nFigure:  {_save(pair, args, f'{_stem(args, star)}_binary')}")
+
+
+def _batch(args) -> None:
+    import varixp as vx
+
+    first = Path(args.stars[0])
+    one_file = len(args.stars) == 1 and (first.is_file() or first.suffix.lower() in LISTS)
+    table = vx.batch(
+        args.stars[0] if one_file else args.stars,
+        args.out,
+        parameters=args.parameters,
+        binary=args.binary,
+        figures=args.figures,
+        without_period="smooth" if args.smooth else None,
+        workers=args.workers,
+        refresh=args.refresh,
+        source=args.origin,
+        dpac_masks=not args.ignore_dpac_masks,
+    )
+    print(f"{(table['problem'] == '').sum()} of {len(table)} stars without a problem")
+    print(f"Table:   {args.out / 'summary.csv'}")
+
+
+def _load(args):
+    import varixp as vx
+
+    star = " ".join(args.star)
+    return vx.load(star, source=args.origin, dpac_masks=not args.ignore_dpac_masks)
+
+
+def _save(result, args, stem) -> Path:
+    import varixp as vx
+
+    return vx.save(result, f"{stem}.{args.format}")
+
+
+def _stem(args, star) -> Path:
+    return args.out / f"gaia_dr4_{star.source_id}"
+
+
+def _extinction(args) -> tuple[float, float] | str | None:
     if args.extinction:
         return tuple(args.extinction)
     return None if args.no_dust_map else "map"
 
 
+def _check(parser, args) -> None:
+    """What argparse cannot say: options that need another one."""
+    given = vars(args)
+    if given.get("period") is None:
+        for name in ("epoch", "duration"):
+            if given.get(name) is not None:
+                parser.error(f"argument --{name}: only together with --period")
+    elif given.get("double_period"):
+        parser.error("argument --double-period: not allowed with argument --period")
+
+
+LISTS = (".txt", ".csv", ".ecsv", ".tsv", ".dat", ".lst")  # suffixes of files, not of stars
+SAME_PERIOD = 2e-3  # relative difference
+CONVINCING = 0.01  # largest false-alarm probability of a period worth following up
+COMMANDS = {
+    "batch": _batch,
+    "binary": _binary,
+    "calibration": _calibration,
+    "demo": _demo,
+    "dust-map": _dust_map,
+    "info": _info,
+    "line": _line,
+    "parameters": _parameters,
+    "period": _period,
+    "report": _report,
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     import matplotlib
 
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _check(parser, args)
     matplotlib.use("Agg")  # figures go to files, so no window system is needed
+    if hasattr(sys.stdout, "reconfigure"):  # output sent to a file may not know every letter
+        sys.stdout.reconfigure(errors="backslashreplace")
+    from .plot import passing_figures
+
     try:
-        run(args)
-    except (LookupError, ValueError, OSError) as error:
-        print(f"varixp: {error}", file=sys.stderr)
+        with passing_figures():
+            COMMANDS[args.command](args)
+    except (LookupError, ValueError, OSError, ImportError, RuntimeError) as error:
+        text = error.args[0] if isinstance(error, KeyError) and error.args else error
+        print(f"varixp: {text}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("varixp: stopped", file=sys.stderr)
+        return 130
     return 0

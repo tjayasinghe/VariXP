@@ -1,0 +1,127 @@
+# How well does it work?
+
+Every number on this page comes from real Gaia DR4 data. The scripts for the three published stars, the Cepheids and the binaries
+are in [`scripts/`](https://github.com/tjayasinghe/VariXP/tree/main/scripts). The other tests were run during development, and their
+scripts are not included yet.
+
+In short:
+
+| Question | Answer |
+|---|---|
+| Does it see colour changes that are not there? | 0 false detections in 180 tries on 60 random stars |
+| Does it find a real change of 1%? | In 83% of tries for bright stars, 30% for faint ones |
+| Is the size right? | The median is 99 to 100% of the truth |
+| Do the 68% intervals mean 68%? | They held the truth in 66% of 480 tries |
+| Do the calibrated spectra agree with ESA's? | Within 0.9% in shape for the median star |
+| Are temperatures and radii right? | For 94 published eclipsing binaries, temperatures differ by +0.7% ± 3.9% and radii by −0.2% ± 5.3% |
+
+## Changes of colour
+
+| Check | Result |
+|---|---|
+| Archive, bulk and local files | identical for the test star |
+| False detections: 60 stars[^random], 3 random periods each | 0 of 180 (threshold 1%) |
+| 1% colour slope added to the same 60 stars, 600 trials | found in 83% of trials in bright, 82% in middling and 30% in faint stars (brightness thirds) |
+| 3% colour slope added to the same stars, 600 trials | found in 88%, 100% and 99% |
+| Size of those slopes | median 99 to 100% of the truth |
+| Intervals on those slopes, 480 fresh trials | the 68% interval held the truth in 66%, the 95% interval in 93% |
+| Colour scatter of quiet stars, 400–500 against 750–900 nm | 6.5 mmag at G ≈ 11.5, 14.8 mmag at G ≈ 14.5 |
+
+[^random]: Picked at random and never used to develop the detection test. Some may be among the 179 stars that
+    measured the instrument's noise. Other trials with the same stars set how much intervals are widened (10%)
+    when VariXP chooses its own settings.
+
+## Published stars, repeated
+
+`python scripts/benchmarks.py` downloads three stars and compares VariXP with published work.
+
+| Star | Compared with | Result |
+|---|---|---|
+| Cepheid 2020938380858128896 | Gaia's own photometry | measured change / VariXP: 1.000 ± 0.002 in G, 1.000 ± 0.003 in RP, 1.013 ± 0.004 in BP, 1.04 ± 0.01 in BP − RP; scatter 2 to 4 mmag |
+| Symbiotic star 4285195248971297920 | the recipe in [DPAC's XP paper](https://arxiv.org/abs/2612.18888), run on the same spectra | medians agree within 0.2% and the scatter is 1% from 550 to 980 nm (630 to 680 nm not compared); Hα over continuum runs from 2.03 to 4.96, against 2.02 to 5.04; TiO bands span the same range of depth |
+| Dip star 420785642573832576 | dust slopes in [Wolk & Guillochon](https://arxiv.org/abs/2612.21476) | 0.25 (0.11 to 0.43) against 0.22 ± 0.19; 0.79 (0.54 to 1.00) against 0.87 ± 0.28 (0.51 ± 0.24 with the red edge); 1.30 (0.95 to 1.68) against 1.33 ± 0.56 |
+
+- The Cepheid's change in BP is 1.3% smaller than the photometry gives, which makes its colour change 4% too
+  small. The cause is not known.
+- VariXP does not call the dip star's colour change *supported* (p = 0.1). Each state of the dip was seen in one
+  visit, so it cannot be tested on visits left out of the fit.
+
+## Calibrated spectra
+
+97 stars with BP − RP from 0 to 3.3 were compared with ESA's own DR4 mean spectra. The shape agrees within 0.9%
+for the median star, from 450 to 950 nm without 625 to 690 nm, and the brightness within 0.1%. Of the 97 stars, 54
+agree within 1%, and 15 differ by more than 2%, mostly faint or red ones.
+
+## One spectral line
+
+| Check | Result |
+|---|---|
+| False alarms: 400 quiet stars, 20 wavelengths each | 0.5% of 8,000 tests fall below the 1% level |
+| The same in stars where one line does not describe the change, such as other variable stars | 2 to 4% |
+| Changes of known size added to 48 quiet stars, 7 lines | median size 99 to 100% of the truth; the 68% interval held it in 65 to 75% of cases, the 95% interval in 92 to 97% |
+| Steady width against ESA's mean spectra, 94 stars | rms difference 0.18 nm |
+| Hα of the symbiotic star against its spectra near 28 dates | the two agree (correlation 0.93) |
+
+## Temperature, dust, radius and luminosity
+
+| Check | Result |
+|---|---|
+| Against ESA's own parameters, 79 stars above 4,000 K | median difference and scatter: temperature +0.8% ± 1.8%, A0 +0.01 ± 0.08 mag, radius −1.8% ± 2.5%, luminosity +2% ± 6%; 74 of 79 temperatures within 5% |
+| The same, 22 stars below 4,000 K | temperature +3% ± 3%, A0 +0.24 ± 0.21 mag, radius −7% ± 5%; the models miss these spectra by about 11% |
+| The same with the dust map, 73 stars above 4,000 K | temperature −1.1% ± 2.1%, radius −0.4% ± 2.4%. The map gives 0.14 mag less dust than the spectra alone |
+| Temperatures of 47 of these stars against Gaia's RVS spectra | +3.4% ± 6.5% with the map, +5.3% ± 5.8% without, +4.5% ± 6.4% for ESA |
+| Radii of 26 red dwarfs against [their infrared brightness](https://arxiv.org/abs/1501.01635) | +4.8% ± 3.6% with the dust map, +3.2% ± 3.1% without, +11% ± 5% for ESA |
+
+ESA's parameters come from the same Gaia spectra, so the comparison tests the method, not the truth.
+
+### Cepheids
+
+The radii of 65 Cepheids, 62 of them without a warning, were compared with
+[13 published period–radius relations](https://arxiv.org/abs/2602.11994). `python scripts/cepheid_radii.py`
+repeats the test, with the dust map unless you add `--dust spectrum`.
+
+| Check | Result |
+|---|---|
+| Radius of a 10-day Cepheid | 71.0 ± 1.0 solar radii with the dust map, 70.5 ± 1.0 without, 61 to 74 in print |
+| Period–radius relation | log R = 1.851 + 0.716 (log P − 1). Slopes in print run from 0.65 to 0.77 |
+| Scatter around it | 9%, with the dust map and without |
+| Temperatures of 54 of them against Gaia's RVS spectra, as calibrated by ESA | +3.2% ± 4.8% with the dust map, +5.0% ± 4.8% without; ESA's own XP temperatures give −13.1% ± 6.6% |
+
+![Radii of 65 Cepheids](gallery/cepheid_radii.png)
+
+The published radii do not come from Gaia spectra, but the rule for overruling the dust map was chosen with these
+stars. The largest misses are Cepheids that pulse weakly.
+
+### Through a cycle
+
+Pulsations were added to 55 real stars, with temperature changes of 190 to 690 K and radius changes of 2 to 12%. In
+the 51 stars without a warning, the median size was 101% of the truth in temperature and 103% in radius, with a
+typical error of 9 K and 0.35%. The 68% intervals held the true curves 83% and 76% of the time. The pulsations were
+made with the same model atmospheres as the fit, so they do not test the models. Trials on 24 of the 55 stars set part
+of the error bars.
+
+## Both stars of an eclipsing binary
+
+![Temperatures and radii of 113 eclipsing binaries](gallery/binaries.png)
+
+The published values come from velocities and light curves from the ground. The figure leaves out the LAMOST binaries
+and six hotter than 20,000 K. `python scripts/binaries.py` repeats the test. `--dust published` and `--dust spectrum`
+give the other rows.
+
+| Sample | Temperatures | Ratio of temperatures | Radii | Within 10% |
+|---|---|---|---|---|
+| **94 published binaries** without a warning of a third star or a misfit | +0.7% ± 3.9% | −0.1% ± 2.6% | −0.2% ± 5.3% | 93% of temperatures, 86% of radii, 97% of the sums of both radii |
+| 54 of these, not used to develop the fit | +0.8% ± 3.7% | +0.2% ± 2.7% | −0.3% ± 6.0% | 91% of temperatures, 82% of radii |
+| 94 without the dust map | +2.2% ± 3.9% | −0.1% ± 2.6% | −0.7% ± 5.4% | 92% of temperatures, 84% of radii |
+| 71 with published dust in place of the map | +0.6% ± 3.6% | +0.1% ± 1.9% | +0.2% ± 5.7% | 96% of temperatures, 87% of radii |
+| 23 binaries of the LAMOST survey, with less exact radii | +1.9% ± 4.0% | | −4% ± 16% | |
+| Companions added to 46 quiet stars, 92 binaries | +0.8% ± 1.7% | +0.1% ± 0.8% | −2% ± 4% for star 1, +3% ± 10% for star 2 | |
+
+- The 68% intervals of the 92 added companions held the truth 61 to 68% of the time, before published binaries
+  widened them. The companions were made with the same model atmospheres as the fit, so they do not test the models.
+- The error bars of two-star fits were set in an earlier run, in which 95 binaries had no such warning. When only the
+  39 used in development or only the other 56 set them, 63 to 76% of the temperatures and radii of the others agreed within one error.
+- The rule for when a spectrum may overrule the dust map was chosen with the Cepheids, the red dwarfs and those 39
+  binaries, so they do not test it independently. The other 56 and the LAMOST binaries do. The rule did as well there
+  as always or never overruling the map, but only 12 new ones fall where it acts.
+- The same test exposed a fault in the search for the best fit. The table was made after that was fixed.

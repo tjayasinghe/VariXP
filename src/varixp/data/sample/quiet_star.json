@@ -1,0 +1,58 @@
+{
+ "source_id": 288832256435328,
+ "summary": {
+  "source_id": 288832256435328,
+  "ra": 44.35273950767384,
+  "dec": 0.8276138440491492,
+  "phot_g_mean_mag": 13.668773,
+  "phot_bp_mean_mag": 13.998025,
+  "phot_rp_mean_mag": 13.163164,
+  "bp_rp": 0.8348608,
+  "parallax": 1.1571695103651136,
+  "parallax_error": 0.01257319,
+  "tentative_parallax_bias": -0.06926542228633119,
+  "ruwe": 0.9635748
+ },
+ "variability": [
+  {
+   "table": "gaiadr4.vari_rotation_modulation",
+   "kind": "rotational modulation",
+   "class": null,
+   "period": 29.0712044858602,
+   "period_error": 0.00071264844,
+   "reference_time": null,
+   "reference": null
+  }
+ ],
+ "infrared": {
+  "J": [
+   12.597,
+   0.024
+  ],
+  "H": [
+   12.283,
+   0.022
+  ],
+  "Ks": [
+   12.23,
+   0.023
+  ],
+  "W1": [
+   12.16,
+   0.023
+  ],
+  "W2": [
+   12.206,
+   0.024
+  ]
+ },
+ "esa_parameters": {
+  "teff": 6116.065,
+  "logg": 4.2368,
+  "metallicity": -0.0162,
+  "a0": 0.3252,
+  "radius": 1.309,
+  "distance": 812.5621,
+  "luminosity": 2.1531768
+ }
+}

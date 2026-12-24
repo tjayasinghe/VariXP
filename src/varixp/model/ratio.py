@@ -54,6 +54,7 @@ MAX_REJECTED = 0.1  # above this fraction the model is at fault, not the transit
 NEIGHBOURS = 4
 CLOSE = 0.15  # neighbours are closer than this fraction of the largest pattern distance
 MIN_TRANSITS = 8
+BP_SEAM, RP_SEAM = 636.0, 645.0  # nm, where BP ends and RP begins, both hard to calibrate
 MISSED = 0.3  # brightness error of the time pattern, as a fraction, that deserves a warning
 ALONE = 0.9  # share of the information on some term above which a visit cannot be left out
 LARGE_CORRECTION = 0.1  # colour error of the input steady spectrum that deserves a warning
@@ -97,6 +98,10 @@ def fit_ratio(
         fit has a colour slope with a wide prior, so that its intervals work as upper limits.
         ``scale`` compares XP with the model. A large value alone never rejects a transit.
     """
+    if n_wavelength != "auto" and not int(n_wavelength) >= 1:
+        raise ValueError(f'n_wavelength must be "auto" or at least 1, not {n_wavelength}.')
+    if tau != "auto" and not 0 < tau < np.inf:
+        raise ValueError(f'tau must be "auto" or a positive number, not {tau}.')
     terms = N_WAVELENGTH_CHOICES if n_wavelength == "auto" else (max(2, int(n_wavelength)),)
     taus = TAU_CHOICES if tau == "auto" else (float(tau),)
     reduced = reduce_transits(spectra, steady, terms)
@@ -105,6 +110,11 @@ def fit_ratio(
             f"only {len(reduced.time)} usable transits; at least {MIN_TRANSITS} are needed"
         )
     bases = _candidates(timebasis, reduced.time)
+    if not np.any(np.ptp(bases[0].design(reduced.time), axis=0) > 1e-6):
+        raise ValueError(
+            f"This pattern does not change between the {len(reduced.time)} transits, which lie "
+            f"between day {reduced.time.min():.1f} and {reduced.time.max():.1f}."
+        )
     search = Search.build(reduced, bases, terms, taus)
     choice = search.best()
     verdict = judge(search, choice, n_null=n_null, seed=seed)
@@ -141,6 +151,10 @@ def fit_ratio(
             for band, values in steady.scales.items()
         },
     )
+    if hasattr(basis, "settle"):
+        basis = basis.settle(
+            lambda t: basis.design(t) @ solution.theta[1:] @ data.g_band  # without the constant
+        )
     draws = solution.draws(n_draws, np.random.default_rng(seed))
     if len(terms) > 1 or len(taus) > 1 or len(bases) > 1:
         best = solution.theta.ravel()
@@ -158,18 +172,30 @@ def fit_ratio(
         verdict=verdict,
         **table,
     )
+    for part in getattr(basis, "unseen", lambda time: [])(reduced.time):
+        verdict.warnings.append(f"No transit falls in {part}, so nothing is known about it.")
     missed = _missed_visits(data, solution, rejected)
     if missed:
+        advice = {
+            "smooth": "try a shorter timescale, Template or States",
+            "states": "check the states of those times",
+        }.get(basis.name, "check the period and the epoch, or try Smooth")
         verdict.warnings.append(
             f"The time pattern misses the brightness of {missed} visit{'s' * (missed > 1)} by over "
-            f"{100 * MISSED:.0f}%: try a shorter timescale, Template or States."
+            f"{100 * MISSED:.0f}%: {advice}."
         )
     size, band, near = sharpest_misfit(spectra, fit)
     verdict.sharp = size > SHARP_SIGMA
     if verdict.sharp:
+        seam = near > BP_SEAM if band == "bp" else near < RP_SEAM
+        advice = (
+            "BP and RP meet there, where the calibration is weakest, so it may not be the star."
+            if seam
+            else "Look at `result.local_spectra()`."
+        )
         verdict.warnings.append(
             f"{band.upper()} also changes near {near:.0f} nm in a way that is not smooth "
-            f"({size:.0f} times the errors): see local_spectra."
+            f"({size:.0f} times the errors). {advice}"
         )
     return fit
 
@@ -180,7 +206,7 @@ def _missed_visits(data: _Measured, solution: _Solution, rejected) -> int:
     off = np.abs(np.log(np.maximum(data.brightness, 1e-3) / np.maximum(model, 1e-3)))
     off[list(rejected)] = np.nan
     labels = solution.visits
-    smallest = [np.min(off[labels == v]) for v in np.unique(labels[np.isfinite(off)])]
+    smallest = [np.nanmin(off[labels == v]) for v in np.unique(labels[np.isfinite(off)])]
     return int(np.sum(np.array(smallest) > np.log1p(MISSED)))
 
 
@@ -322,7 +348,8 @@ def _prior_precision(k: int, scale: np.ndarray, tau: float, slope_tau: float) ->
     change = grey / BRIGHTNESS_TAU**2
     if k > 1:
         nm = np.geomspace(*WAVELENGTH_RANGE, 50)
-        slope = np.linalg.lstsq(wavelength_basis(nm, k), wavelength_basis(nm, 2)[:, 1])[0]
+        straight = wavelength_basis(nm, 2)[:, 1]
+        slope = np.linalg.lstsq(wavelength_basis(nm, k), straight, rcond=None)[0]
         slope = B @ (B.T @ slope)
         along = np.outer(slope, slope) / (slope @ slope)
         change = change + along / slope_tau**2 + (colour - along) / tau**2
@@ -345,7 +372,9 @@ def _solve(
     """
     g, B, k = unit_ratio(data.k), colour_directions(data.k), data.k
     X = np.column_stack([np.ones(len(data.time)), basis.design(data.time)])
-    prior = _prior_precision(k, basis.prior_scale(), tau, slope_tau)
+    # In an outburst both brightness and colour change by more than in any ordinary star.
+    reach = max(1.0, np.abs(data.brightness[use] - 1).max() / BRIGHTNESS_TAU)
+    prior = _prior_precision(k, reach * basis.prior_scale(), tau, slope_tau)
     measured = np.where(np.abs(data.brightness) > 0.01, data.brightness, 0.01)
     shape = data.a / measured[:, None]
     shape_noise = data.noise / measured[:, None, None] ** 2

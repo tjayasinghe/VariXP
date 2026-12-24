@@ -10,83 +10,120 @@ import json
 import os
 import shutil
 import zipfile
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 
 import gaiaxpy as gx
-import requests
+
+from .io import cache
+from .io.transfer import download, one_at_a_time
 
 FILE_NAME = "xp_epoch_calibration_dr4.h5"
 URL = "https://anonftp.cosmos.esa.int/pub/GAIA_PUBLIC_DATA/Gaia_DR4/gaia-dr4-gaiaxpy.zip"
 ENVIRONMENT = "VARIXP_CALIBRATION"
-HOME = Path.home() / ".varixp"
+DISK = 4.1e9  # bytes needed while the file is unpacked
+HDF5 = b"\x89HDF\r\n\x1a\n"  # how every HDF5 file begins
 
 
 def _config() -> dict:
-    path = HOME / "config.json"
-    return json.loads(path.read_text("utf-8")) if path.is_file() else {}
+    path = cache.home() / "config.json"
+    if not path.is_file():
+        return {}
+    try:
+        return dict(json.loads(path.read_text("utf-8-sig")))
+    except (ValueError, TypeError):
+        raise ValueError(
+            f"The settings file {path} is damaged. Delete it, then run "
+            "`varixp calibration --set PATH` again."
+        ) from None
 
 
 def _remember(key: str, value) -> None:
-    HOME.mkdir(parents=True, exist_ok=True)
     text = json.dumps({**_config(), key: value}, indent=2)
-    temporary = HOME / f"config.{os.getpid()}.tmp"
-    temporary.write_text(text, "utf-8")
-    temporary.replace(HOME / "config.json")
+    path = cache.folder(cache.home()) / "config.json"
+    try:
+        cache.replace(path, lambda temporary: temporary.write_text(text, "utf-8"))
+    except PermissionError as error:
+        raise cache.not_writable(path.parent, error) from error
 
 
 def find_calibration(path: str | Path | None = None) -> Path:
     """Location of the calibration file.
 
     Looks at ``path``, then the environment variable ``VARIXP_CALIBRATION``, then the location given
-    to :func:`set_calibration`, then ``~/.varixp``. A location that was given explicitly but does
-    not exist is an error, never skipped.
+    to :func:`set_calibration`, then ``~/.varixp`` (or ``$VARIXP_HOME``). A location that was given
+    explicitly but does not exist is an error, never skipped.
     """
     named = ((path, "path"), (os.environ.get(ENVIRONMENT), ENVIRONMENT))
     for value, origin in (*named, (_config().get("calibration"), "set_calibration")):
         if value:
-            if not Path(value).is_file():
-                raise FileNotFoundError(f"No calibration file at {value} (from {origin}).")
-            return Path(value)
-    default = HOME / FILE_NAME
+            found = Path(value).expanduser()
+            if not found.is_file():
+                raise FileNotFoundError(f"No calibration file at {value} (from {origin}). {REMEDY}")
+            return found
+    default = cache.home() / FILE_NAME
     if default.is_file():
         return default
     raise FileNotFoundError(
-        "The Gaia DR4 epoch calibration file was not found. If you have it, call "
-        f"varixp.calibration.set_calibration(path) once. If not, download_calibration() fetches "
-        f"it (1.88 GB) into {HOME}."
+        f"VariXP needs ESA's epoch calibration file for this and has not found it. {REMEDY}"
     )
+
+
+REMEDY = (
+    "Run `varixp calibration --download` once to fetch it (1.88 GB), or tell VariXP where your "
+    f"copy of {FILE_NAME} is with `varixp calibration --set PATH`. In Python: "
+    "vx.download_calibration() or vx.set_calibration(path)."
+)
 
 
 def set_calibration(path: str | Path) -> Path:
     """Remember where the calibration file is, for this and later sessions."""
-    path = Path(path).resolve()
+    path = Path(path).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError(f"No calibration file at {path}.")
+    with path.open("rb") as file:
+        start = file.read(len(HDF5))
+    if start.startswith(b"PK"):
+        raise ValueError(f"{path} is a zip file. Unzip it and give the path of {FILE_NAME}.")
+    if start != HDF5:
+        raise ValueError(f"{path} is not ESA's calibration file ({FILE_NAME}).")
     _remember("calibration", str(path))
     return path
 
 
 def download_calibration(url: str = URL) -> Path:
-    """Download the official file (1.88 GB) into ``~/.varixp``. Never called automatically."""
-    HOME.mkdir(parents=True, exist_ok=True)
-    archive, partial = HOME / "gaiaxpy.zip.part", HOME / f"{FILE_NAME}.part"
-    try:
-        with requests.get(url, stream=True, timeout=60) as reply:
-            reply.raise_for_status()
-            with archive.open("wb") as out:
-                for block in reply.iter_content(1 << 20):
-                    out.write(block)
-        with zipfile.ZipFile(archive) as z:
-            names = [n for n in z.namelist() if Path(n).name == FILE_NAME]
-            if not names:
-                raise ValueError(f"{url} does not contain {FILE_NAME}.")
-            with z.open(names[0]) as source, partial.open("wb") as out:
-                shutil.copyfileobj(source, out, 1 << 20)
-        return partial.replace(HOME / FILE_NAME)
-    finally:
-        archive.unlink(missing_ok=True)
-        partial.unlink(missing_ok=True)
+    """Download the official file (1.88 GB) into ``~/.varixp`` and use it from now on.
+
+    A download that broke off goes on from where it stopped. It is never started automatically.
+    """
+    home = cache.folder(cache.home())
+    path, archive = home / FILE_NAME, home / "calibration.zip.part"
+    with one_at_a_time(home / "calibration.lock"):
+        have = archive.stat().st_size if archive.exists() else 0
+        if (free := shutil.disk_usage(home).free + have) < DISK:
+            raise OSError(
+                f"The calibration file needs {DISK / 1e9:.1f} GB of free disk space while it is "
+                f"unpacked, and {home} has {free / 1e9:.1f} GB. Set {cache.HOME} to another folder."
+            )
+        download(url, archive, "Calibration file")
+        try:
+            with zipfile.ZipFile(archive) as z:  # unpacking also checks every byte
+                names = [n for n in z.namelist() if Path(n).name == FILE_NAME]
+                if not names:
+                    raise ValueError(f"{url} does not contain {FILE_NAME}.")
+
+                def write(temporary: Path) -> None:
+                    with z.open(names[0]) as source, temporary.open("wb") as out:
+                        shutil.copyfileobj(source, out, 1 << 22)
+
+                cache.replace(path, write)
+        except zipfile.BadZipFile as error:
+            raise ValueError(f"The download from {url} is damaged. Try again.") from error
+        finally:
+            archive.unlink(missing_ok=True)
+    _remember("calibration", str(path.resolve()))
+    return path
 
 
 @lru_cache(maxsize=4)
@@ -116,5 +153,6 @@ def provenance(path: str | Path | None = None) -> dict:
         with path.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
         entry = {"size": stat.st_size, "modified": stat.st_mtime_ns, "sha256": digest}
-        _remember("checksums", {**known, str(path): entry})
+        with suppress(OSError):  # without it, the next session only takes a little longer
+            _remember("checksums", {**known, str(path): entry})
     return {"name": path.name, "size": stat.st_size, "sha256": entry["sha256"]}

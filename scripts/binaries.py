@@ -57,7 +57,8 @@ def fit(job):
         if dust_from == "published":
             dust = star["a0"], max(star["a0_error"], 0.02)
         infrared = {n: (star[n], star[f"{n}_error"]) for n in ("J", "H", "Ks", "W1", "W2")}
-        parallax = star["parallax"], star["parallax_error"]
+        known = np.isfinite(star["parallax"])
+        parallax = (star["parallax"], star["parallax_error"]) if known else None
         pair = result.binary_parameters(extinction=dust, parallax=parallax, infrared=infrared)
     except (LookupError, ValueError, OSError) as error:
         return {"name": star["name"], "problem": str(error)[:80]}
@@ -104,6 +105,8 @@ def report(stars, label):
         f"  temperature ratio {100 * middle:+.1f}% "
         f"+- {148 * np.median(np.abs(ratio - middle)):.1f}%"
     )
+    total = (stars.fit_radius1 + stars.fit_radius2) / (stars.radius1 + stars.radius2) - 1
+    print(f"  sum of both radii within 10%: {np.mean(np.abs(total) < 0.1):.0%}")
 
 
 def figure(stars, path):
@@ -176,6 +179,7 @@ def main():
         report(few, f"{group}, all")
     shown = found[found.group.isin(("first", "main"))]
     if len(shown):
+        report(shown[~shown.flagged], "first and main, no warning of a third star or a misfit")
         figure(shown, args.figure)
         print(args.figure)
 

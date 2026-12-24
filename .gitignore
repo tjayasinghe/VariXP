@@ -9,4 +9,5 @@ dist/
 *.h5
 /out/
 /scratch/
-!tests/data/*.h5
+!src/varixp/data/sample/*.h5
+/docs/_build/

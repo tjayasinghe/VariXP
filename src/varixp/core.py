@@ -12,6 +12,7 @@ Conventions used everywhere
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
@@ -20,8 +21,24 @@ from scipy.interpolate import BSpline
 
 BANDS = ("bp", "rp")
 TIME_ORIGIN_JD = 2455197.5
+LATEST_DAY = 30000.0  # Gaia days, beyond any observation, so larger numbers are Julian dates
 WAVELENGTH_RANGE = (380.0, 1000.0)  # nm, range over which the ratio basis varies
 VISIT_GAP_DAYS = 1.0  # transits closer than this belong to one visit
+
+
+def gaia_days(time, what: str = "The time"):
+    """``time`` unchanged, after checking that it can be Gaia's time and not a Julian date."""
+    values = np.asarray(time, float)
+    largest = values.max(initial=0.0) if np.all(np.isfinite(values)) else np.nan
+    if not np.isfinite(largest):
+        raise ValueError(f"{what} must be a finite number of days.")
+    if largest > LATEST_DAY:
+        zero, kind = (TIME_ORIGIN_JD, "Julian date") if largest > 1e6 else (55197.0, "MJD")
+        raise ValueError(
+            f"{what} {largest:.10g} looks like a {kind}. VariXP counts days from BJD "
+            f"{TIME_ORIGIN_JD} (1 January 2010), as Gaia does. Pass {largest - zero:.10g}."
+        )
+    return time
 
 
 class Config(NamedTuple):
@@ -36,7 +53,37 @@ class Config(NamedTuple):
 NO_GATE = Config(0, 4, 4, 0)  # the reference configuration
 
 
-@dataclass(eq=False)
+class Result:
+    """What every result can do: draw itself, turn into a table, and be saved."""
+
+    def plot(self, **options):
+        """Draw it, and return the matplotlib figure."""
+        from .plot import draw
+
+        return draw(self, **options)
+
+    def to_table(self):
+        """An :class:`astropy.table.Table` with units, descriptions and the origin of the data."""
+        from .export import to_table
+
+        return to_table(self)
+
+    def to_pandas(self) -> pd.DataFrame:
+        """A pandas table with the same columns as :meth:`to_table`."""
+        return self.to_table().to_pandas()
+
+    def save(self, path, **notes) -> Path:
+        """Save the numbers (.ecsv, .csv, .fits, .vot, .parquet) or the figure (.png, .pdf, .svg).
+
+        The suffix of ``path`` decides. ``dark=True`` draws the figure for a dark page. Further
+        arguments are added to the header of a table.
+        """
+        from .export import save
+
+        return save(self, path, **notes)
+
+
+@dataclass(eq=False, repr=False)
 class BandSpectrum:
     """One transit seen by one photometer, with everything needed to predict it."""
 
@@ -64,7 +111,7 @@ class BandSpectrum:
         return self.response @ (h if ratio is None else h * ratio)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, repr=False)
 class SteadySpectrum:
     """Steady spectrum in the DR4 basis, scaled so the median transit scale is one."""
 
@@ -83,6 +130,11 @@ class SteadySpectrum:
         ``to_official`` converts them to the released response, on which ESA's flux calibration
         and mean spectra are defined. Use these for anything in physical units.
         """
+        if band not in self.coefficients:
+            raise ValueError(
+                f"No transit has enough good {band.upper()} samples, so this star has no "
+                "calibrated spectrum."
+            )
         c, v = self.coefficients[band], self.covariances[band]
         t = self.to_official.get(band)
         return (c, v) if t is None else (t @ c, t @ v @ t.T)
@@ -153,8 +205,8 @@ class TimeBasis(Protocol):
         ...
 
 
-@dataclass(eq=False)
-class Verdict:
+@dataclass(eq=False, repr=False)
+class Verdict(Result):
     """Does the data support a change of colour, judged on held-out visits?"""
 
     supported: bool
@@ -181,8 +233,10 @@ class Verdict:
         text = f"{head}: held-out gain {self.gain:+.3f}, {p}, {self.n_visits} visits."
         return " ".join([text, *self.warnings])
 
+    __repr__ = __str__
 
-@dataclass(eq=False)
+
+@dataclass(eq=False, repr=False)
 class RatioFit:
     """Spectrum at time t divided by the steady spectrum: ``1 + H(t) r S(wavelength)^T``."""
 
@@ -226,8 +280,8 @@ class RatioFit:
 # --------------------------------------------------------------------------- products
 
 
-@dataclass(eq=False)
-class LightCurve:
+@dataclass(eq=False, repr=False)
+class LightCurve(Result):
     """Synthetic light curves. Arrays are ``(n_transits, n_passbands)``."""
 
     source_id: int
@@ -242,10 +296,16 @@ class LightCurve:
     timebasis: TimeBasis | None = None  # lets plots fold without being told how
     model: np.ndarray | None = None  # smooth model at grid(), (n_grid, n_passbands)
     model_coordinate: np.ndarray | None = None
+    supported: bool = True  # False when the verdict does not support a colour change
+
+    def __repr__(self) -> str:
+        transits = f"{self.used.sum()} of {len(self.used)} transits used"
+        names = ", ".join(self.passbands)
+        return f"<varixp.LightCurve Gaia DR4 {self.source_id}: {names}, {self.unit}, {transits}>"
 
 
-@dataclass(eq=False)
-class Spectrum:
+@dataclass(eq=False, repr=False)
+class Spectrum(Result):
     """A spectrum or a spectral difference, with a 68% interval."""
 
     wavelength: np.ndarray  # nm
@@ -257,9 +317,13 @@ class Spectrum:
     coordinate: float | None = None  # phase or time it refers to
     supported: bool = True  # False when the verdict does not support a colour change
 
+    def __repr__(self) -> str:
+        span = f"{self.wavelength[0]:.0f}-{self.wavelength[-1]:.0f} nm"
+        return f"<varixp.Spectrum {self.label}: {span}, {self.unit}>"
 
-@dataclass(eq=False)
-class Periodogram:
+
+@dataclass(eq=False, repr=False)
+class Periodogram(Result):
     """Chromatic periodogram."""
 
     frequency: np.ndarray  # 1/day
@@ -270,10 +334,20 @@ class Periodogram:
     best_colour_frequency: float
     false_alarm: float  # for the highest total peak
     aliases: list[tuple[float, str]] = field(default_factory=list)
+    baseline: float = np.inf  # days from the first transit to the last
+
+    @property
+    def trend(self) -> bool:
+        """Were fewer than two cycles seen? Then this may be a trend or an outburst."""
+        return self.best_frequency * self.baseline < 2
+
+    def __repr__(self) -> str:
+        chance = f"false-alarm probability {self.false_alarm:.1g}"
+        return f"<varixp.Periodogram best period {1 / self.best_frequency:.7g} d, {chance}>"
 
 
 @dataclass(eq=False, repr=False)
-class QualityReport:
+class QualityReport(Result):
     """What was kept, what was dropped and why."""
 
     source_id: int

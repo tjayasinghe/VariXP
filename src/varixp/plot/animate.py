@@ -21,6 +21,10 @@ from . import style as st
 SIZE = (9.6, 5.6)  # inches, at 100 dpi
 
 
+class NothingToShow(ValueError):
+    """No transit falls into the pattern of change."""
+
+
 def animate_orbit(
     fit: RatioFit,
     light_curve: LightCurve,
@@ -29,17 +33,19 @@ def animate_orbit(
     *,
     frames: int = 72,
     fps: int = 12,
+    title: str | None = None,
 ) -> Path:
     """Calibrated spectrum through one cycle, beside a phase cursor on the light curves.
 
     The suffix sets the format. GIF always works. MP4 needs ``pip install "varixp[video]"``.
-    The spectrum is dotted at phases that no transit has covered.
+    The spectrum is dotted at phases that no transit has covered. ``title`` replaces the Gaia
+    number at the top.
     """
     if not fit.timebasis.periodic:
         raise ValueError("This fit is not periodic. Use animate_timelapse.")
     lo, hi = fg._limits(fit.timebasis, [])
     moments = np.linspace(lo, hi, frames, endpoint=False)
-    return _animate(fit, light_curve, steady_flux, path, moments, fps)
+    return _animate(fit, light_curve, steady_flux, path, moments, fps, title=title)
 
 
 def animate_timelapse(
@@ -51,6 +57,7 @@ def animate_timelapse(
     frames: int = 96,
     fps: int = 12,
     local: list[Spectrum] | None = None,
+    title: str | None = None,
 ) -> Path:
     """Calibrated spectrum through real calendar dates, at a steady rate.
 
@@ -58,24 +65,26 @@ def animate_timelapse(
     format. GIF always works. MP4 needs ``pip install "varixp[video]"``.
 
     With ``local`` spectra, the film shows those, interpolated in time, in place of the smooth
-    model. Use them when bands or lines change.
+    model. Use them when bands or lines change. ``title`` replaces the Gaia number at the top.
     """
     if fit.timebasis.periodic:
         raise ValueError("This fit is periodic. Use animate_orbit.")
     grid, seen = fit.timebasis.grid(200), fit.timebasis.coordinate(fit.time)
     lo, hi = max(grid.min(), seen.min()), min(grid.max(), seen.max())
     if lo >= hi:
-        raise ValueError("No transits were taken during this pattern of change.")
+        raise NothingToShow("No transits were taken during this pattern of change.")
     if local:
         dates = [s.coordinate for s in local]
         lo, hi = max(lo, min(dates)), min(hi, max(dates))
     moments = np.linspace(lo, hi, frames)
-    return _animate(fit, light_curve, steady_flux, path, moments, fps, local)
+    return _animate(fit, light_curve, steady_flux, path, moments, fps, local, title)
 
 
-def _animate(fit, light_curve, steady_flux, path, moments, fps, local=None) -> Path:
+def _animate(fit, light_curve, steady_flux, path, moments, fps, local=None, title=None) -> Path:
     path = Path(path)
     suffix = path.suffix.lower()
+    if len(moments) < 2 or not fps > 0:
+        raise ValueError("An animation needs at least 2 frames, and fps above zero.")
     if suffix not in (".gif", ".mp4"):
         raise ValueError(
             f"Cannot write {path.suffix or 'a file without suffix'}. Use .gif or .mp4."
@@ -86,7 +95,7 @@ def _animate(fit, light_curve, steady_flux, path, moments, fps, local=None) -> P
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     with st.style(9):
-        scene = _Scene(fit, light_curve, steady_flux, moments, local)
+        scene = _Scene(fit, light_curve, steady_flux, moments, local, title)
         images = map(scene.frame, range(len(moments)))
         (_write_gif if suffix == ".gif" else _write_mp4)(path, images, fps)
     return path
@@ -139,7 +148,7 @@ SIZE_PX = (round(SIZE[0] * 100), round(SIZE[1] * 100))
 class _Scene:
     """A figure whose moving parts are redrawn for each moment."""
 
-    def __init__(self, fit, light_curve, steady_flux, moments, local=None):
+    def __init__(self, fit, light_curve, steady_flux, moments, local=None, title=None):
         self.fit, self.moments, basis = fit, moments, fit.timebasis
         self.wavelength = w = steady_flux.wavelength
         self.factor, unit = st.scale_for(steady_flux.value, steady_flux.unit)
@@ -149,6 +158,7 @@ class _Scene:
         self.level = self.factor * steady_flux.value * reference  # in the reference state
         self.relative = ratio / reference - 1
         self.interval = np.percentile(fit.ratio_draws(w, times), [16, 84], axis=0) / reference - 1
+        self.against = "average of the film" if local else "reference state"
         if local:
             self._follow(local, moments)
         self.x = fg._x(basis, moments)
@@ -175,8 +185,10 @@ class _Scene:
             fg._place(ax, left, 2.2, width, SIZE[1] - 0.62 - top - 2.2)
         self._change_panel(b)
         fg._map(d, fit, "total", bar, None if basis.periodic else c.get_xlim())
+        if local:
+            bar.set_ylabel("Change from usual (%)")
         self.cursors = [ax.axvline(self.x[0], color=st.INK, lw=1.2, zorder=5) for ax in (c, d)]
-        self._text()
+        self._text(title or f"Gaia DR4 {fit.source_id}")
         moving = [self.line, self.change, *self.cursors, self.clock]
         for artist in moving:
             artist.set_animated(True)
@@ -184,7 +196,7 @@ class _Scene:
         self.background = self.figure.canvas.copy_from_bbox(self.figure.bbox)
 
     def _follow(self, local, moments) -> None:
-        """Use local spectra, interpolated in time, and their average as the reference state."""
+        """Use local spectra, interpolated in time, and compare them with their average."""
         local = sorted(local, key=lambda s: s.coordinate)
         dates = [s.coordinate for s in local]
 
@@ -208,7 +220,7 @@ class _Scene:
         fg._passband_bars(ax, light_curve)
         handles = [
             Line2D([], [], color=st.INK, lw=2, label="Now (dotted: no transits used)"),
-            Line2D([], [], color=st.MUTED, lw=1.4, label="Reference state"),
+            Line2D([], [], color=st.MUTED, lw=1.4, label=self.against.capitalize()),
         ]
         self.spectrum_axes = ax
         return "Calibrated spectrum", handles, not self.fit.verdict.supported, 0
@@ -225,7 +237,7 @@ class _Scene:
         self.change_axes = ax
         st.header(
             ax,
-            "Change from the reference state",
+            f"Change from the {self.against}",
             [Patch(fc=st.MUTED, alpha=0.4, label="68% interval")],
         )
 
@@ -238,9 +250,8 @@ class _Scene:
         self.uncovered = fg._in_gap(self.x, gaps)
         return "Synthetic light curves", handles, False, 0
 
-    def _text(self) -> None:
+    def _text(self, name: str) -> None:
         w, h = SIZE
-        name = f"Gaia DR4 {self.fit.source_id}"
         self.figure.text(0.72 / w, 1 - 0.4 / h, name, size=14, weight="bold")
         self.clock = self.figure.text(
             1 - 0.62 / w, 1 - 0.4 / h, "", size=14, weight="bold", ha="right"

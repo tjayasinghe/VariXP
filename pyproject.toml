@@ -5,34 +5,46 @@ build-backend = "hatchling.build"
 [project]
 name = "varixp"
 dynamic = ["version"]
-description = "Time-resolved spectroscopy with Gaia DR4 epoch BP/RP spectra"
+description = "Time-resolved spectroscopy with Gaia DR4: how the spectra of variable stars change"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "BSD-3-Clause"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "src/varixp/data/LICENSE-DATA.md"]
 authors = [{ name = "Tharindu Jayasinghe" }]
-keywords = ["astronomy", "Gaia", "spectroscopy", "variable stars", "time domain"]
+keywords = [
+    "astronomy",
+    "Gaia",
+    "Gaia DR4",
+    "XP spectra",
+    "spectrophotometry",
+    "spectroscopy",
+    "variable stars",
+    "eclipsing binaries",
+    "light curves",
+    "time domain",
+]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Astronomy",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: OS Independent",
+    "Typing :: Typed",
 ]
 dependencies = [
     "gaiaxpy>=3.0",
     "numpy>=1.26",
     "scipy>=1.11",
-    "pandas>=2.0",
+    "pandas>=2.1.1",
     "pyarrow>=16",
     "astropy>=6",
     "astropy-healpix>=1.0",
     "h5py>=3.10",
-    "astroquery>=0.4.7",
     "requests>=2.31",
-    "matplotlib>=3.8",
+    "matplotlib>=3.10",
     "pillow>=10",
     "tqdm>=4.66",
 ]
@@ -40,18 +52,28 @@ dependencies = [
 [project.optional-dependencies]
 video = ["imageio-ffmpeg>=0.5"]
 dev = ["pytest>=8", "ruff>=0.8"]
+docs = [
+    "sphinx>=8",
+    "furo>=2024.8.6",
+    "myst-parser>=4",
+    "sphinx-design>=0.6",
+    "sphinx-copybutton>=0.5.2",
+]
 
 [project.scripts]
 varixp = "varixp.cli:main"
 
 [project.urls]
+Documentation = "https://tjayasinghe.github.io/VariXP/"
 Repository = "https://github.com/tjayasinghe/VariXP"
+Issues = "https://github.com/tjayasinghe/VariXP/issues"
+Changelog = "https://github.com/tjayasinghe/VariXP/blob/main/CHANGELOG.md"
 
 [tool.hatch.version]
 path = "src/varixp/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "README.md", "LICENSE", "CITATION.cff"]
+include = ["src", "tests", "examples", "README.md", "CHANGELOG.md", "LICENSE", "CITATION.cff"]
 
 [tool.ruff]
 line-length = 100

@@ -19,8 +19,10 @@ import pytest
 from matplotlib.text import Text
 from PIL import Image
 
+import varixp as vx
 from varixp import plot
 from varixp.core import LightCurve, Periodogram, QualityReport, Spectrum, TimeBasis, visit_labels
+from varixp.plot import style as st
 from varixp.simulate import make_fit
 
 WINDOWS = [(400, 500), (750, 900)]
@@ -123,6 +125,7 @@ def light_curve(fit, windows=WINDOWS, seed=1):
         timebasis=fit.timebasis,
         model=average(fit.timebasis.time_of(grid)),
         model_coordinate=grid,
+        supported=fit.verdict.supported,
     )
 
 
@@ -324,6 +327,33 @@ def close_figures():
     plt.close("all")
 
 
+def test_large_gains_are_told_as_factors():
+    verdict = replace(make_fit()[0].verdict, supported=True)
+    w = np.array([400.0, 1000.0])
+    rise = Spectrum(w, np.array([12.0, 0.7]), w * 0, w * 0, "fraction gained", "Maximum", 1.0)
+    text = plot.figures._headline([rise], verdict)
+    assert text == "Maximum: 12 times as bright at 450 nm, 3.6 times at 900 nm"
+    small = replace(rise, value=np.array([0.3, 0.1]))
+    assert "brighter at 450 nm" in plot.figures._headline([small], verdict)
+
+
+def test_dark_figures(tmp_path, monkeypatch):
+    """Drawn for a dark page, and the figure itself stays as it was."""
+    fig = vx.sample("quiet star").quality().plot()
+    vx.save(fig, tmp_path / "before.png")
+    vx.save(fig, tmp_path / "dark.png", dark=True)
+    vx.save(fig, tmp_path / "after.png")
+    before, dark, after = (
+        np.asarray(Image.open(tmp_path / f"{n}.png").convert("RGB")).astype(int)
+        for n in ("before", "dark", "after")
+    )
+    assert np.array_equal(before, after)
+    assert tuple(dark[0, 0]) == tuple(int(st.DARK[st.SURFACE][k : k + 2], 16) for k in (1, 3, 5))
+    assert (np.abs(dark - 0x19).max(axis=2) < 3).mean() > 0.7  # mostly page, inside the axes too
+    black = (before.max(axis=2) < 0x30).mean()
+    assert black > 0.001 and (dark.min(axis=2) > 0xD0).mean() > 0.5 * black  # words are light now
+
+
 @pytest.mark.parametrize("name", STARS)
 def test_words_never_overlap(name):
     with warnings.catch_warnings():
@@ -347,9 +377,63 @@ def test_periodogram_marks_best_period():
     assert "3 × 10⁻¹¹" in words(fig)
 
 
+def test_aliases_are_explained_and_keep_clear_of_the_best_frequency():
+    p = periodogram()
+    best = p.best_frequency
+    p.aliases = [
+        (best * 1.0005, "one cycle per day away: also fits"),
+        (best / 2, "half the frequency: nearly as strong, so probably the true one"),
+        (best * 1.001, "one cycle per year away"),
+    ]
+    fig = plot.plot_periodogram(p)
+    check_text(fig)
+    said = " ".join(words(fig).split())
+    assert "half the frequency, probably true" in said and "one cycle per year away" in said
+    numbers = [t for t in fig.axes[0].texts if t.get_text() in ("1", "2", "3")]
+    at = [p.best_frequency, *(t.get_position()[0] for t in numbers)]
+    gaps = np.diff(np.sort(at))
+    assert len(numbers) == 3 and gaps.min() > 0.01 * np.ptp(fig.axes[0].get_xlim())
+
+
+def test_many_spectra_get_a_scale_of_dates_or_phases():
+    fit = star("supported")["fit"]
+    spectra = calibrated(fit, [(f"Phase {p:.2f}", p) for p in np.linspace(0, 0.9, 7)])
+    fig = plot.plot_spectra(spectra)
+    assert "Phase" in [ax.get_ylabel() for ax in fig.axes]  # the colour scale, no legend
+    colours = {line.get_color() for line in fig.axes[0].lines if len(line.get_xdata()) > 10}
+    assert len(colours) == 7
+    assert len(plot.plot_spectra(spectra[:3]).axes) == 1
+
+
+def test_one_spectrum_needs_no_list():
+    s = star("supported")
+    assert "Primary" in words(plot.plot_depth(s["depth"][0]))
+    one = replace(s["spectra"][0], label="Phase 0.00 minus phase 0.50")
+    assert "Difference of two spectra" in words(plot.plot_spectra(one))
+
+
+def test_figures_refuse_what_they_cannot_draw(tmp_path):
+    s = star("supported")
+    with pytest.raises(ValueError, match="quantity must be"):
+        plot.plot_map(s["fit"], quantity="flux")
+    for options in ({"frames": 1}, {"fps": 0}):
+        with pytest.raises(ValueError, match="at least 2 frames"):
+            animate("supported", tmp_path / "x.gif", **options)
+
+
+def test_colours_of_a_sequence_change_with_the_theme():
+    style = plot.style
+    assert set(style.SEQUENCE) <= set(style.DARK)
+    assert len(set(style.CYCLE)) == len(style.CYCLE) == 12
+
+
 def test_unsupported_change_is_labelled():
-    for kind, fig in draw_all("unsupported").items():
-        if kind not in ("light_curve", "quality"):
+    figures = draw_all("unsupported")
+    fit = star("unsupported")["fit"]
+    spectra = calibrated(fit, [(f"Phase {p:.2f}", p) for p in np.linspace(0, 0.9, 9)])
+    figures["sequence"] = plot.plot_sequence(spectra)
+    for kind, fig in figures.items():
+        if kind != "quality":
             assert plot.style.UNSUPPORTED in words(fig), kind
     for kind, fig in draw_all("supported").items():
         assert "not supported" not in words(fig), kind
@@ -375,6 +459,43 @@ def test_magnitude_axis_points_down():
     lc.model = 13 - 2.5 * np.log10(lc.model)
     ax = plot.plot_light_curve(lc).axes[0]
     assert ax.yaxis_inverted() and ax.get_ylabel() == "Magnitude"
+
+
+def test_axis_shows_most_transits_even_if_the_model_misses_them():
+    curve = star("supported")["light_curve"]
+    curve.flux = 1 + 8 * (curve.flux - 1)
+    low, high = plot.plot_light_curve(curve).axes[0].get_ylim()
+    assert np.mean((curve.flux > low) & (curve.flux < high)) > 0.9
+
+
+def test_arrows_beyond_the_axis_are_explained():
+    curve = star("supported")["light_curve"]
+    curve.flux[~curve.used] = 1.0
+    curve.flux[3] = 9.0
+    assert "Beyond the axis" in words(plot.plot_light_curve(curve))
+    curve.flux[3] = 1.0
+    assert "Beyond the axis" not in words(plot.plot_light_curve(curve))
+
+
+@pytest.mark.parametrize("unit", ["relative", "mag"])
+def test_bands_without_a_model_keep_apart(unit):
+    curve = light_curve(star("supported")["fit"], SIX)
+    curve.model, curve.unit = None, unit
+    if unit == "mag":
+        curve.flux = 13 - 2.5 * np.log10(curve.flux) + np.array([0.3, 0.9, 0, 0.6, 1.2, 0.2])
+    else:
+        curve.flux[:, 2] = np.nan  # a band without any value
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        labels = words(plot.plot_light_curve(curve))
+    middle = []
+    for name, flux in zip(curve.passbands, curve.flux.T, strict=True):
+        shift = re.search(rf"{name} ([+−]) ([\d.]+)", labels)
+        offset = float(shift[1].replace("−", "-") + shift[2]) if shift else 0.0
+        if np.isfinite(flux).any():
+            middle.append(np.nanmedian(flux) + offset)
+    apart = np.diff(middle) * (1 if unit == "mag" else -1)
+    assert len(middle) >= 5 and apart.min() > 0.05
 
 
 def test_light_curve_without_model_or_timebasis():
@@ -408,6 +529,23 @@ def test_many_spectra_and_missing_products():
     check_text(fig)
     with pytest.raises(ValueError, match="No spectra"):
         plot.plot_depth([])
+
+
+def test_labels_on_the_users_own_axes_fit_a_dark_page():
+    _, ax = plt.subplots()
+    plot.plot_light_curve(star("supported")["light_curve"], ax=ax)
+    assert {ax.xaxis.label.get_color(), ax.yaxis.label.get_color()} == {st.INK2}
+
+
+def test_save_without_a_suffix_writes_a_png_and_says_so(tmp_path):
+    path = plot.save(plot.plot_periodogram(periodogram()), tmp_path / "figure")
+    assert path.name == "figure.png" and path.is_file()
+
+
+def test_a_trend_is_not_called_a_period():
+    p = replace(periodogram(), best_frequency=0.021, baseline=50.0)
+    assert p.trend and "trend, not a period" in " ".join(words(plot.plot_periodogram(p)).split())
+    assert not replace(p, best_frequency=0.1).trend
 
 
 def test_save_writes_every_format(tmp_path):

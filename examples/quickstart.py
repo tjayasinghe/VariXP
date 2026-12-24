@@ -1,29 +1,20 @@
-"""Analyse an eclipsing binary from the files in this repository. Needs no download.
+"""First steps with VariXP, on a star that comes with it. Run: python examples/quickstart.py"""
 
-Run from the repository folder: python examples/quickstart.py
-"""
-
-from pathlib import Path
+import numpy as np
 
 import varixp as vx
 
-DATA = Path(__file__).parents[1] / "tests" / "data"
-OUT = Path("out")
-OUT.mkdir(exist_ok=True)
+star = vx.sample()  # your own star: vx.load("IQ Per")
+print(star.label, "was seen by Gaia", len(star.epochs), "times")
 
-star = vx.Source(
-    vx.io.read_epochs(DATA / "showcase.parquet"),
-    calibration=DATA / "calibration_mini.h5",
-    use_archive=False,  # stay offline: no catalogue period and no G photometry
-)
-print(star.quality())
-
-search = star.periodogram()
-period = 2 / search.best_frequency  # two eclipses per orbit
-print(f"Orbital period: {period:.6f} d")
-
-result = star.fit(star.periodic(period))
+result = star.fit()  # with the eclipses in Gaia's catalogue
 print(result.verdict)
 
-result.dashboard(OUT / "eclipse.png")
-print("Report:", result.report(OUT / "eclipse.html"))
+primary = result.depth_spectrum()[0]
+blue, red = np.interp([450, 900], primary.wavelength, primary.value)
+print(f"The eclipse takes {100 * blue:.0f}% of the blue light and {100 * red:.0f}% of the red")
+
+vx.save(result.dashboard(), "varixp_quickstart.png")
+result.animate("varixp_quickstart.gif")
+result.report("varixp_quickstart.html")
+print("See varixp_quickstart.png, .gif and .html")

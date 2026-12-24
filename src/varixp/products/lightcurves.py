@@ -8,13 +8,14 @@ import numpy as np
 
 from ..core import BANDS, BandSpectrum, LightCurve, RatioFit, SteadySpectrum, wavelength_basis
 from ..dispersion import to_wavelength
-from .passbands import GRID, Passband, resolve_passband
-from .spectra import calibrated_bases, term_fluxes
+from .passbands import GRID, Passband, resolve_passbands
+from .spectra import calibrated_bases, calibrated_coefficients, term_fluxes
 
 HUBER = 4.0
 MIN_COVERAGE = 0.5  # share of a passband that good samples must cover
 POOR_FIT = 1.4  # misfit, relative to the star's typical one, from which errors are enlarged
 SHAPE_TERMS = 3  # smooth terms of the free fit that finds spikes
+UNITS = ("relative", "mag")
 
 # Scatter beyond the formal errors in 33 quiet stars with 9.5 < G < 15, as a fraction of the flux.
 # It does not depend on magnitude. Columns: wavelength (nm), floor (1e-3).
@@ -127,10 +128,13 @@ def light_curve(
     model: RatioFit | SteadySpectrum,
     passbands,
     *,
+    unit: str = "relative",
     systematics: bool = True,
 ) -> LightCurve:
     """Flux of every transit in each passband, relative to the steady spectrum there.
 
+    ``unit="mag"`` gives magnitudes instead: Vega magnitudes for Johnson, Cousins and Gaia filters,
+    AB magnitudes for all others and for windows.
     ``passbands`` is a list of ``(lo, hi)`` windows in nm or filter names ("SDSS g", "Johnson V",
     "PS1 i"; see :func:`available_filters`). A filter that reaches beyond the XP coverage is
     refused, not truncated.
@@ -146,7 +150,9 @@ def light_curve(
     passband. It is 2 to 5 mmag in most passbands and up to 16 mmag from 630 to 720 nm, where BP
     hands over to RP. ``systematics=False`` leaves it out, for simulations.
     """
-    bands = [resolve_passband(p) for p in passbands]
+    if unit not in UNITS:
+        raise ValueError(f"unit must be {' or '.join(map(repr, UNITS))}, not {unit!r}.")
+    bands = resolve_passbands(passbands)
     fit = model if isinstance(model, RatioFit) else None
     steady = fit.steady if fit else model
     sampler = _Sampler.build(steady, bands)
@@ -179,6 +185,17 @@ def light_curve(
         x = fit.timebasis.grid()
         smooth = sampler.model(fit, fit.timebasis.time_of(x))
         curve = {"timebasis": fit.timebasis, "model": smooth, "model_coordinate": x}
+        curve["supported"] = fit.verdict.supported
+    if unit == "mag":
+        coefficients = calibrated_coefficients(steady)
+        zero = np.array([band.magnitude(coefficients) for band in bands])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            flux = np.where(flux > 0, flux, np.nan)
+            error = 2.5 / np.log(10) * error / flux
+            flux = zero - 2.5 * np.log10(flux)
+            if fit:
+                smooth = np.where(smooth > 0, smooth, np.nan)
+                curve["model"] = zero - 2.5 * np.log10(smooth)
     return LightCurve(
         source_id=steady.source_id,
         passbands=[p.label for p in bands],
@@ -188,5 +205,6 @@ def light_curve(
         flux=flux,
         error=error,
         used=_used(model, transit_id),
+        unit=unit,
         **curve,
     )

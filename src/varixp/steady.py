@@ -152,6 +152,8 @@ def solve(d: Stack, floor: float, prior=None, *, smooth: bool = True, iterations
         variance = d.error**2 + (floor * model) ** 2
         reference = smooth_change(d, coefficients, good / variance)[0] if smooth else model
         z = np.abs(y - reference) / np.sqrt(variance)
+        spread = 1.48 * np.nanmedian(np.where(good, z, np.nan), axis=1, keepdims=True)
+        z /= np.maximum(spread, 1.0)  # a line that changes misses many samples, a spike only a few
         weight = good / variance * np.minimum(1, (HUBER / np.maximum(z, 1e-9)) ** 2)
         if np.max(np.abs(scale - previous)[use]) < 1e-7:
             break

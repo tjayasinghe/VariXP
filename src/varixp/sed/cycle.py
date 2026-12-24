@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..core import RatioFit
+from ..core import RatioFit, Result
 from ..products.spectra import calibrated_bases, steady_flux, term_fluxes
 from .fit import PARSEC, R_SUN, SUN_TEFF, StarModel, StarParameters
 
@@ -17,10 +17,11 @@ RATIO_FLOOR = 0.003  # fractional error of a ratio between two states
 # follow every line. Added to the errors of temperature and radius at each phase.
 CURVE_ERROR = {"teff": 0.001, "radius": 0.0035}
 N_PAIRS = 100  # fitted curves, each paired with one possible star
+MANY = 0.16  # share of the pairs, enough to move a 68% limit
 
 
-@dataclass
-class CycleParameters:
+@dataclass(repr=False)
+class CycleParameters(Result):
     """Parameters at each phase or time. Arrays hold median, low and high: ``(3, n)``.
 
     The ``_shape`` limits leave out what shifts the whole curve, such as extinction and distance.
@@ -54,6 +55,8 @@ class CycleParameters:
             lines.append(f"Luminosity    {low:.3g} to {high:.3g} Lsun")
         return "\n".join([*lines, *self.warnings])
 
+    __repr__ = __str__
+
 
 def fit_cycle(fit: RatioFit, star: StarParameters, n: int = 60, seed: int = 0) -> CycleParameters:
     """Follow one star through its changes, with its extinction, metallicity and mass fixed.
@@ -80,7 +83,7 @@ def fit_cycle(fit: RatioFit, star: StarParameters, n: int = 60, seed: int = 0) -
 
     stars = star.chain[rng.integers(len(star.chain), size=len(curves))]
     model = StarModel(star.data, rv=star.rv, grid=star.grid)
-    ln_teff, ln_size = _follow(model, stars, change, w, error)
+    ln_teff, ln_size, cooler, hotter = _follow(model, stars, change, w, error)
 
     teff = np.exp(ln_teff)
     size = np.exp(ln_size)  # relative to the star's mean state
@@ -111,6 +114,15 @@ def fit_cycle(fit: RatioFit, star: StarParameters, n: int = 60, seed: int = 0) -
         fit=fit,
         radius_unit=unit,
     )
+    for outside, limit, word, kind in (
+        (cooler, star.grid.limits()[0, 0], "cooler", "an upper"),
+        (hotter, star.grid.limits()[0, 1], "hotter", "a lower"),
+    ):
+        if outside.any():
+            out.warnings.append(
+                f"The star may be {word} than the models ({limit:.0f} K) at {outside.sum()} of "
+                f"{len(x)} points. The temperature there is {kind} limit, and the change too small."
+            )
     if not fit.verdict.supported:
         out.warnings.append("The data do not support a colour change, so neither a change here.")
     if fit.verdict.sharp:
@@ -126,8 +138,11 @@ def fit_cycle(fit: RatioFit, star: StarParameters, n: int = 60, seed: int = 0) -
     return out
 
 
-def _follow(model: StarModel, stars, change, w, error) -> tuple[np.ndarray, np.ndarray]:
-    """Log temperature and log relative size that reproduce ``change``: ``(n_star, n_time)``."""
+def _follow(model: StarModel, stars, change, w, error) -> tuple[np.ndarray, ...]:
+    """Log temperature and log relative size that reproduce ``change``: ``(n_star, n_time)``.
+
+    Also the times when many of the stars leave the models, on the cool and on the hot side.
+    """
     recorded = calibrated_bases(w).T @ model.operator[:106]
     n_star, n_time, _ = change.shape
     weight = error**-2 / np.sum(error**-2)
@@ -137,12 +152,13 @@ def _follow(model: StarModel, stars, change, w, error) -> tuple[np.ndarray, np.n
         p[:, 0] = np.clip(ln_teff.ravel(), model.low[0], model.high[0])
         gravity = p[:, 1] - 2 * ln_size.ravel() / np.log(10)  # the mass stays the same
         p[:, 1] = np.clip(gravity, model.low[1], model.high[1])
-        return np.log(model.flux(p, extend=True) @ recorded.T).reshape(n_star, -1, len(w))
+        return np.log(model.flux(p) @ recorded.T).reshape(n_star, -1, len(w))
 
     ln_teff = np.repeat(stars[:, :1], n_time, axis=1)
     ln_size = np.zeros_like(ln_teff)
     start = log_flux(ln_teff[:, :1], ln_size[:, :1])
     step = 2e-3
+    coolest, hottest = model.low[0] + 1e-6, model.high[0] - step  # inside, despite rounding
     for _ in range(6):
         now = log_flux(ln_teff, ln_size)
         slope = (log_flux(ln_teff + step, ln_size) - now) / step
@@ -150,11 +166,12 @@ def _follow(model: StarModel, stars, change, w, error) -> tuple[np.ndarray, np.n
         a, b = (slope * weight).sum(-1), (rest * weight).sum(-1)
         centred = slope - a[..., None]
         dt = (centred * (rest - b[..., None]) * weight).sum(-1) / (centred**2 * weight).sum(-1)
-        dt = np.clip(dt, -0.1, 0.1)
+        dt = np.clip(ln_teff + np.clip(dt, -0.1, 0.1), coolest, hottest) - ln_teff
         ln_teff, ln_size = ln_teff + dt, ln_size + (b - a * dt) / 2
         if np.abs(dt).max() < 1e-5:
             break
-    return ln_teff, ln_size
+    cooler, hotter = ln_teff <= coolest + 1e-9, ln_teff >= hottest - 1e-9
+    return ln_teff, ln_size, *(np.mean(out, axis=0) > MANY for out in (cooler, hotter))
 
 
 def _limits(values: np.ndarray, extra: float = 0.0) -> np.ndarray:

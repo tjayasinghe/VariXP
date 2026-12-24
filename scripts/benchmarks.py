@@ -11,7 +11,7 @@ Needs the calibration file and, on the first run, the Gaia Archive.
   transmitted light is exp(-c (wavelength / 675 nm) ** -alpha).
 """
 
-import sys
+import argparse
 
 import numpy as np
 from scipy.optimize import curve_fit
@@ -143,6 +143,11 @@ def dip():
 
 if __name__ == "__main__":
     known = {f.__name__: f for f in (cepheid, symbiotic, dip)}
-    for name in sys.argv[1:] or known:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("star", nargs="*", help=f"{', '.join(known)} (default: all)")
+    args = parser.parse_args()
+    if unknown := set(args.star) - set(known):
+        parser.error(f"unknown: {', '.join(unknown)}")
+    for name in args.star or known:
         print(f"\n{name}")
         known[name]()

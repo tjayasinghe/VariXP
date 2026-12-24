@@ -1,0 +1,90 @@
+{
+ "source_id": 203551385701760,
+ "summary": {
+  "source_id": 203551385701760,
+  "ra": 46.03401835864791,
+  "dec": 1.260515141370408,
+  "phot_g_mean_mag": 13.418919,
+  "phot_bp_mean_mag": 14.166941,
+  "phot_rp_mean_mag": 12.575962,
+  "bp_rp": 1.5909786,
+  "parallax": 4.196761164232255,
+  "parallax_error": 0.07842185,
+  "tentative_parallax_bias": -0.06863347967692635,
+  "ruwe": 5.865611
+ },
+ "variability": [
+  {
+   "table": "gaiadr4.vari_eclipsing_binary",
+   "kind": "eclipsing binary",
+   "class": "2GE-B",
+   "period": 0.24045814999986262,
+   "period_error": 2.1536239989354346e-07,
+   "reference_time": 2984.4385747098313,
+   "reference": "phase zero of the eclipse model",
+   "primary_phase": 0.7634674,
+   "primary_phase_error": 0.0024749401,
+   "primary_duration": 0.29942852,
+   "primary_duration_error": 0.049633153,
+   "primary_depth": 0.463718,
+   "primary_depth_error": 0.01767251,
+   "secondary_phase": 0.258569,
+   "secondary_phase_error": 0.004774105,
+   "secondary_duration": 0.33297548,
+   "secondary_duration_error": 0.061441913,
+   "secondary_depth": 0.33723897,
+   "secondary_depth_error": 0.012766325
+  },
+  {
+   "table": "gaiadr4.vari_short_timescale",
+   "kind": "short-timescale variable",
+   "class": null,
+   "period": 0.12022903892421097,
+   "period_error": null,
+   "reference_time": null,
+   "reference": null
+  },
+  {
+   "table": "gaiadr4.vari_classifier_result",
+   "kind": "classifier result",
+   "class": "ECL",
+   "period": null,
+   "period_error": null,
+   "reference_time": null,
+   "reference": null,
+   "probability": 0.9990743,
+   "classifier": "Ovr"
+  }
+ ],
+ "infrared": {
+  "J": [
+   11.266,
+   0.024
+  ],
+  "H": [
+   10.692,
+   0.026
+  ],
+  "Ks": [
+   10.53,
+   0.022
+  ],
+  "W1": [
+   10.569,
+   0.022
+  ],
+  "W2": [
+   10.58,
+   0.018
+  ]
+ },
+ "esa_parameters": {
+  "teff": 5198.2144,
+  "logg": 4.467,
+  "metallicity": 0.3474,
+  "a0": 1.5199,
+  "radius": 0.9037,
+  "distance": 229.3304,
+  "luminosity": 0.5321886
+ }
+}

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
 from . import io, plot, products
-from .calibration import find_calibration
+from .calibration import find_calibration, provenance
 from .core import (
     BandSpectrum,
     LightCurve,
@@ -24,9 +25,11 @@ from .core import (
     SteadySpectrum,
     TimeBasis,
 )
+from .export import save, to_table
 from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
-from .quality import mask_warnings, quality_report
+from .plot.animate import NothingToShow
+from .quality import BRIGHT, is_bright, mask_warnings, quality_report
 from .sed import (
     BinaryParameters,
     CoefficientData,
@@ -40,10 +43,11 @@ from .sed import (
     map_extinction,
 )
 from .sed.dustmap import NoDustMap, position
+from .sed.fit import measured
 from .steady import fit_steady
 
 DEFAULT_WINDOWS = [(400.0, 500.0), (750.0, 900.0)]
-MIN_PARALLAX_SNR = 10  # below this, 1/parallax is a poor distance
+MIN_PARALLAX_SNR = 10  # below this, the figures give no distance
 MAX_RUWE = 1.4  # usual limit for a good astrometric solution of a single star
 WHOLE_CYCLE = ((0.0, 1.0),)  # reference state of pulsating and rotating stars: the average
 
@@ -54,11 +58,22 @@ UNCORRECTED = (
 )
 
 
+LONGEST = 10  # longest period that makes sense, in units of the time that Gaia observed
+TOO_FEW_DIGITS = (
+    "The period {:.10g} d has too few digits to follow the cycles through these data, and too many "
+    "periods are possible to choose one. Give more digits, or search with `star.periodogram()` "
+    "(`varixp period`)."
+)
 BEYOND = (
     "The star may lie beyond the last star of the dust map, so the map was not used. Its A0 of "
     "{} is a lower limit."
 )
 DUST_CONFLICT = 3.0  # errors, between the dust map and the fit that used it
+HEADINGS = {  # of the figures in a report
+    "StarParameters": "Temperature, radius and luminosity",
+    "CycleParameters": "Temperature and radius through the change",
+    "BinaryParameters": "Both stars of the binary",
+}
 
 
 class _Measurements(NamedTuple):
@@ -68,16 +83,6 @@ class _Measurements(NamedTuple):
     uncorrected: bool
 
 
-def parse_source_id(value) -> int:
-    """Accept 203551385701760, "203551385701760" or "Gaia DR4 203551385701760"."""
-    if isinstance(value, (int, np.integer)):
-        return int(value)
-    match = re.fullmatch(r"\s*(?:gaia\s*dr4\s*)?(\d{5,20})\s*", str(value), re.IGNORECASE)
-    if not match:
-        raise ValueError(f"{value!r} is not a Gaia DR4 source id. Name lookup is not supported.")
-    return int(match.group(1))
-
-
 def _optional(fetch, source_id: int, missing, what: str):
     """Catalogue extras: a failure costs the extra, not the analysis."""
     try:
@@ -85,6 +90,11 @@ def _optional(fetch, source_id: int, missing, what: str):
     except (io.ArchiveError, KeyError) as error:
         warnings.warn(f"Continuing without {what}. {error.args[0]}", stacklevel=3)
         return missing
+
+
+def _with_error(best) -> str:
+    digits = max(1 - int(np.floor(np.log10(best.error))), 0)
+    return f"{best.period:.{digits}f} +- {best.error:.{digits}f}"
 
 
 def _report_dust(
@@ -108,18 +118,22 @@ def _report_dust(
         )
 
 
-def load(
-    source_id, source: str | Path = "auto", *, calibration=None, dpac_masks: bool = True
-) -> Source:
-    """Get a star by its DR4 source id.
+def load(star, source: str | Path = "auto", *, calibration=None, dpac_masks: bool = True) -> Source:
+    """Get a star by its name, position or Gaia number.
+
+    ``star`` is a name ("IQ Per"), a DR4 number (203551385701760 or "Gaia DR4 203551385701760"),
+    a DR3 number ("Gaia DR3 246797724301643904") or a position ("03:59:44.7 +48:09:04", or a pair
+    in degrees). See :func:`varixp.io.resolve`.
 
     ``source`` is "auto" (a copy you already have, the Gaia Archive, then ESA's bulk files),
     "archive", "bulk" or the path of a local file. ``dpac_masks=False`` keeps samples that DPAC
     masked as outliers. Its test can remove a real event, and the verdict warns when it may have.
     """
-    source_id = parse_source_id(source_id)
+    find_calibration(calibration)  # before a download that would be of no use without it
+    source_id = io.resolve(star)
     epochs = io.load_epochs(source_id, source=source)
-    return Source(epochs, source_id, calibration=calibration, dpac_masks=dpac_masks)
+    name = io.names.given_name(star)
+    return Source(epochs, source_id, name=name, calibration=calibration, dpac_masks=dpac_masks)
 
 
 class Source:
@@ -130,26 +144,39 @@ class Source:
         epochs: pd.DataFrame,
         source_id=None,
         *,
+        name: str | None = None,
         calibration=None,
         use_archive: bool = True,
         dpac_masks: bool = True,
     ):
-        """``use_archive=False`` keeps everything offline: no photometry, periods or summary."""
+        """``epochs`` is a table from :func:`varixp.io.read_epochs`. ``name`` is shown in figures.
+
+        ``use_archive=False`` keeps everything offline: no photometry, periods or summary.
+        """
         ids = epochs["source_id"].unique()
         if source_id is None:
             if len(ids) != 1:
                 raise ValueError(f"The table holds {len(ids)} sources. Pass source_id.")
             source_id = ids[0]
-        self.source_id = int(source_id)
+        self.source_id = io.source_number(source_id)
         self.epochs = epochs[epochs["source_id"] == self.source_id]
         if self.epochs.empty:
             raise ValueError(f"The table has no transits of Gaia DR4 {self.source_id}.")
+        self.name = name
         self._calibration = calibration
         self._use_archive = use_archive
+        self._period_unknown: Exception | None = None  # why the variability tables did not answer
         self._dpac_masks = dpac_masks
+        self._variability: list[dict] | None = None
 
     def __repr__(self) -> str:
-        return f"<varixp.Source Gaia DR4 {self.source_id}, {len(self.epochs)} transits>"
+        return f"<varixp.Source {self.label}, {len(self.epochs)} transits>"
+
+    @property
+    def label(self) -> str:
+        """How figures and tables call the star."""
+        number = f"Gaia DR4 {self.source_id}"
+        return f"{self.name} ({number})" if self.name else number
 
     # ---------------------------------------------------------------- data and calibration
 
@@ -158,6 +185,11 @@ class Source:
         """Every usable transit with its instrument response."""
         path = find_calibration(self._calibration)
         return build_spectra(self.epochs, path, dpac_masks=self._dpac_masks)[self.source_id]
+
+    @property
+    def n_transits(self) -> int:
+        """How many transits have a spectrum. DR4 also lists transits without one."""
+        return len({s.transit_id for s in self.spectra})
 
     @cached_property
     def steady(self) -> SteadySpectrum:
@@ -184,12 +216,23 @@ class Source:
         bias = star.get("tentative_parallax_bias")
         return value - (bias if bias is not None and np.isfinite(bias) else 0.0), error
 
-    @cached_property
+    @property
     def variability(self) -> list[dict]:
-        """Entries in the DR4 variability tables: class, period and eclipse phases."""
-        if not self._use_archive:
-            return []
-        return _optional(io.fetch_variability, self.source_id, [], "the catalogue period")
+        """Entries in the DR4 variability tables, with the class, the period and the eclipses."""
+        if self._variability is None and self._use_archive:
+            try:
+                self._variability, self._period_unknown = io.fetch_variability(self.source_id), None
+            except (io.ArchiveError, KeyError) as error:  # the next call asks again
+                self._period_unknown = error
+                warnings.warn(
+                    f"Continuing without the catalogue period and eclipses. {error.args[0]}",
+                    stacklevel=2,
+                )
+        return self._variability or []
+
+    @variability.setter
+    def variability(self, rows: list[dict]) -> None:
+        self._variability = rows
 
     @cached_property
     def photometry(self) -> pd.DataFrame | None:
@@ -198,9 +241,19 @@ class Source:
             return None
         return _optional(io.fetch_photometry, self.source_id, None, "G photometry")
 
+    @cached_property
+    def provenance(self) -> dict:
+        """Name and SHA-256 checksum of the calibration file, to tell results apart later."""
+        found = provenance(self._calibration)
+        return {"calibration": found["name"], "calibration_sha256": found["sha256"]}
+
     def quality(self) -> QualityReport:
         """What was kept, what was dropped and why."""
-        return quality_report(self.spectra, self.steady)
+        report = quality_report(self.spectra, self.steady)
+        if empty := len(self.epochs) - self.n_transits:
+            have = "transit has" if empty == 1 else "transits have"
+            report.warnings.insert(0, f"{empty} more {have} no spectrum in DR4.")
+        return report
 
     # --------------------------------------------------------------------------- products
 
@@ -218,9 +271,29 @@ class Source:
             self.spectra, self.steady, times, width, wavelength=wavelength
         )
 
-    def lightcurves(self, passbands=DEFAULT_WINDOWS, fit: RatioFit | None = None) -> LightCurve:
-        """Light curves in wavelength windows (nm) or named filters."""
-        return products.light_curve(self.spectra, fit or self.steady, passbands)
+    def lightcurves(
+        self, passbands=DEFAULT_WINDOWS, unit: str = "relative", fit: RatioFit | None = None
+    ) -> LightCurve:
+        """Brightness of every transit in each passband, relative to the steady spectrum.
+
+        ``passbands`` are windows in nm, such as ``(400, 500)``, or filters, such as "SDSS g"
+        (see :func:`varixp.available_filters`). ``unit="mag"`` gives
+        magnitudes: Vega for Johnson, Cousins and Gaia filters, AB for all others and for windows.
+        """
+        return products.light_curve(self.spectra, fit or self.steady, passbands, unit=unit)
+
+    def line(
+        self, centre: float | str, timebasis: TimeBasis | None = None, fwhm: float = 0.0
+    ) -> products.LineCurve:
+        """Flux and width of one spectral line in every transit, and whether it changes.
+
+        ``centre`` is a wavelength in nm from 400 to 960 or a name, such as "H alpha" (see
+        ``varixp.products.LINES``). With a periodic ``timebasis`` the line is also tested for a
+        change with phase. See :func:`varixp.products.line_curve` for what XP can tell of a line.
+        """
+        return products.line_curve(
+            self.spectra, self.steady, centre, timebasis=timebasis, fwhm=fwhm
+        )
 
     def periodogram(self, minimum_frequency=None, maximum_frequency=None) -> Periodogram:
         """Search for periods in brightness and in colour."""
@@ -229,8 +302,30 @@ class Source:
         )
 
     def esa_mean(self, wavelength=None) -> Spectrum:
-        """ESA's own DR4 mean spectrum, to check ``varixp.products.steady_flux`` against."""
-        return products.esa_mean_flux(io.fetch_mean_spectrum(self.source_id), wavelength)
+        """ESA's own DR4 mean spectrum, to compare with :meth:`spectrum`."""
+        if not self._use_archive:
+            raise ValueError(
+                "ESA's mean spectrum comes from the Gaia Archive, and this star was loaded without "
+                f"it. Use vx.load({self.source_id})."
+            )
+        table = self.mean_spectrum
+        if table is None:  # offline, or the first attempt failed
+            table = io.fetch_mean_spectrum(self.source_id)
+        return products.esa_mean_flux(table, wavelength)
+
+    @cached_property
+    def mean_spectrum(self) -> pd.DataFrame | None:
+        """ESA's mean spectrum as it is in the Archive: coefficients, errors and correlations."""
+        if not self._use_archive:
+            return None
+        return _optional(io.fetch_mean_spectrum, self.source_id, None, "ESA's mean spectrum")
+
+    @cached_property
+    def infrared(self) -> dict:
+        """2MASS and WISE magnitudes with errors, such as ``{"J": (10.0, 0.02)}``."""
+        if not self._use_archive:
+            return {}
+        return _optional(io.fetch_infrared, self.source_id, {}, "2MASS and WISE")
 
     @cached_property
     def esa_parameters(self) -> dict:
@@ -256,22 +351,23 @@ class Source:
 
         ``extinction`` (A0), ``metallicity`` and ``parallax`` (mas) are ``(value, error)`` and
         replace the defaults. By default the extinction comes from :meth:`dust_map`; ``None``
-        leaves it to the spectrum. ``infrared`` is ``{"J": (magnitude, error), ...}``, or ``{}``
-        to use the Gaia spectrum alone.
+        leaves it to the spectrum. The radius and luminosity need a parallax known to 20%.
+        ``infrared`` is ``{"J": (magnitude, error), ...}``, or
+        ``{}`` to use the Gaia spectrum alone.
         """
-        measured = self._measurements(parallax, infrared)
-        dust, found = self._known_dust(extinction, measured.parallax, rv)
+        known = self._measurements(parallax, infrared)
+        dust, found = self._known_dust(extinction, known.parallax, rv)
         options = {} if metallicity is None else {"metallicity": metallicity}
         star = fit_star(
-            measured.data,
-            measured.parallax,
-            measured.infrared,
+            known.data,
+            known.parallax,
+            known.infrared,
             dust,
             rv=rv,
             grid=grid,
             **options,
         )
-        if measured.uncorrected and "distance" in star.summary:
+        if known.uncorrected and "distance" in star.summary:
             star.warnings.append(UNCORRECTED)
         _report_dust(star, found)
         return star
@@ -281,10 +377,12 @@ class Source:
     ) -> MapExtinction | None:
         """Extinction A0 at this star's distance in the 3D dust map of Wang et al. (2025).
 
-        ``None`` without a good parallax. The first call downloads the map (421 MB) from GitHub.
+        With a poor parallax, it is the average over all distances that the parallax allows, with
+        an error to match. ``None`` without any parallax. The first call downloads the map (421 MB)
+        from GitHub.
         """
-        parallax = parallax or self.parallax
-        if parallax is None or not parallax[0] > MIN_PARALLAX_SNR * parallax[1]:
+        parallax = self.parallax if parallax is None else measured("parallax", parallax)
+        if parallax is None:
             return None
         place = self.summary.get("ra"), self.summary.get("dec")
         if None in place:
@@ -299,29 +397,21 @@ class Source:
             raise ValueError(
                 f'extinction must be (value, error), "map" or None, not {extinction!r}'
             )
-        if parallax is None:
-            return None, None
         try:
-            found = self.dust_map(parallax, rv)
+            found = self.dust_map(parallax, rv) if parallax else None
         except NoDustMap as problem:
             return None, problem
-        return (None if found is None or found.beyond else found), found
+        if found is None:
+            return None, NoDustMap("The dust map was not used, because the star has no parallax.")
+        return (None if found.beyond else found), found
 
     def _measurements(self, parallax, infrared) -> _Measurements:
         """What a model of the star has to explain, from the Archive or as given."""
-        table, magnitudes = None, {}
-        if self._use_archive:
-            with ThreadPoolExecutor(3) as pool:  # the Archive is slow, so ask all at once
-                mean = pool.submit(
-                    _optional, io.fetch_mean_spectrum, self.source_id, None, "ESA's mean spectrum"
-                )
-                if infrared is None:
-                    found = pool.submit(
-                        _optional, io.fetch_infrared, self.source_id, {}, "2MASS and WISE"
-                    )
-                pool.submit(lambda: self.summary)
-            table = mean.result()
-            magnitudes = found.result() if infrared is None else {}
+        with ThreadPoolExecutor(3) as pool:  # the Archive is slow, so ask all at once
+            mean = pool.submit(lambda: self.mean_spectrum)
+            found = pool.submit(lambda: self.infrared if infrared is None else infrared)
+            pool.submit(lambda: self.summary)
+        table, magnitudes = mean.result(), found.result()
         data = (
             CoefficientData.from_steady(self.steady)
             if table is None
@@ -330,13 +420,22 @@ class Source:
         bias = self.summary.get("tentative_parallax_bias")
         return _Measurements(
             data,
-            parallax or self.parallax,
-            InfraredData.from_magnitudes(magnitudes if infrared is None else infrared),
+            self.parallax if parallax is None else measured("parallax", parallax),
+            InfraredData.from_magnitudes(magnitudes),
             parallax is None and (bias is None or not np.isfinite(bias)),
         )
 
-    def timebasis(self) -> TimeBasis:
-        """The DR4 catalogue's own description of this star's variability."""
+    def timebasis(self, period: float | None = None, epoch: float | None = None) -> TimeBasis:
+        """The DR4 catalogue's own description of this star's variability.
+
+        ``period`` replaces the listed one. A star that DR4 lists as an eclipsing binary keeps its
+        eclipses if ``period`` is about the listed period, half of it or twice as long: they are
+        then found again with :meth:`eclipses`. Otherwise the pattern is that of :meth:`periodic`.
+        """
+        if period is not None:
+            listed = [r["period"] for r in self.variability if r.get("primary_phase") is not None]
+            same = any(p and abs(period / p / k - 1) < 0.01 for p in listed for k in (0.5, 1, 2))
+            return (self.eclipses if same else self.periodic)(period, epoch)
         for row in self.variability:
             if row.get("primary_phase") is not None and row.get("period"):
                 return Eclipses.from_gaia(
@@ -349,23 +448,104 @@ class Source:
                 )
         for row in self.variability:
             if row.get("period"):
-                return self.periodic(row["period"], row.get("reference_time"), WHOLE_CYCLE)
-        raise LookupError(
-            f"DR4 lists no period for Gaia DR4 {self.source_id}. Pass a pattern of change, such as "
-            "varixp.Periodic(period), or look at source.periodogram()."
+                return self.periodic(
+                    row["period"], row.get("reference_time"), WHOLE_CYCLE, refine=False
+                )
+        advice = (
+            "Pass a pattern of change, such as `star.periodic(period)` or `vx.Smooth()`, or on the "
+            "command line `--period P`, or `--smooth` with `varixp report`. `star.periodogram()` "
+            "(`varixp period`) searches for a period."
         )
+        if self._period_unknown is not None:
+            raise io.ArchiveError(
+                "The Gaia Archive did not answer, so VariXP does not know whether DR4 lists a "
+                f"period for {self.label}. Try again later. {advice}"
+            )
+        raise LookupError(f"DR4 lists no period for {self.label}. {advice}")
 
-    def periodic(self, period: float, epoch: float | None = None, reference_phases=None):
-        """A :class:`Periodic` pattern. Without ``epoch``, phase zero is the deepest minimum."""
+    def periodic(
+        self, period: float, epoch: float | None = None, reference_phases=None, refine: bool = True
+    ) -> Periodic:
+        """A :class:`Periodic` pattern. Without ``epoch``, phase zero is the deepest minimum.
+
+        A period with too few digits for years of data is replaced by the best one nearby, with a
+        warning, unless ``refine=False``. See :meth:`refine_period`.
+        """
+        self._check_length(period)
+        if refine:
+            best = products.refine_period(self.spectra, self.steady, period)
+            if not best.covered:
+                warnings.warn(TOO_FEW_DIGITS.format(period), stacklevel=2)
+            elif best.coarse:
+                why = "has too few digits for" if best.rounded else "does not quite fit"
+                warnings.warn(
+                    f"The period {period:.10g} d {why} these data. Using {_with_error(best)} d, "
+                    "which fits much better.",
+                    stacklevel=2,
+                )
+                period = best.period
         if epoch is None:
             epoch = self._time_of_minimum(period)
         options = {"reference_phases": reference_phases} if reference_phases else {}
         return Periodic(period, epoch=epoch, harmonics="auto", **options)
 
+    def _check_length(self, period: float) -> None:
+        Periodic(period)  # checks the number
+        observed = np.ptp([s.time for s in self.spectra]) if self.spectra else 0.0
+        if 0 < LONGEST * observed < period:
+            raise ValueError(
+                f"A period of {period:.10g} d is far longer than the {observed:.0f} d in which "
+                "Gaia saw this star. Use vx.Smooth() (`--smooth`) for a slow change."
+            )
+
+    def eclipses(
+        self,
+        period: float,
+        epoch: float | None = None,
+        duration: float | None = None,
+        secondary_phase: float | None = None,
+        refine: bool = True,
+    ) -> Eclipses:
+        """An :class:`Eclipses` pattern for a binary whose period you know.
+
+        Use it where the DR4 catalogue lists no eclipses, or the wrong ones. ``epoch`` is the
+        middle of a primary eclipse in Gaia days, ``duration`` the full width of an eclipse in
+        cycles and ``secondary_phase`` the phase of the other eclipse. What is left out is found
+        from the brightness of all transits. ``refine`` is that of :meth:`periodic`.
+        """
+        pattern = self.periodic(period, epoch, refine=refine)
+        return products.find_eclipses(
+            self.spectra,
+            self.steady,
+            pattern.period,
+            pattern.epoch,
+            duration,
+            secondary_phase,
+            fixed_epoch=epoch is not None,
+        )
+
+    def refine_period(self, period: float) -> tuple[float, float]:
+        """The best period near ``period``, and its error, in days.
+
+        It uses the brightness of all transits and searches as far as the last digit of ``period``
+        allows. The error comes from repeating the search with visits drawn at random.
+        """
+        best = products.refine_period(self.spectra, self.steady, period)
+        if not best.covered:
+            warnings.warn(TOO_FEW_DIGITS.format(period), stacklevel=2)
+        elif not best.found:
+            warnings.warn(f"The brightness does not repeat with {period:.10g} d.", stacklevel=2)
+        return best.period, best.error
+
     def _time_of_minimum(self, period: float) -> float:
         curve = self.lightcurves()
         flux, error = curve.flux.mean(axis=1), np.hypot.reduce(curve.error, axis=1)
         ok = curve.used & np.isfinite(flux)
+        if ok.sum() < 3:
+            raise ValueError(
+                f"Only {ok.sum()} usable transits. That is too few to find the minimum. "
+                "Give it yourself with `epoch`."
+            )
         pattern = Periodic(period, epoch=float(np.median(curve.time)), harmonics=4)
         design = np.column_stack([np.ones(ok.sum()), pattern.design(curve.time[ok])])
         floor = 0.05 * np.std(flux[ok])  # keeps a gap in phase from inventing a deep minimum
@@ -393,13 +573,39 @@ class Source:
         """Fit how the spectrum changes, and test whether the change of colour is real.
 
         Without ``timebasis``, uses the period or eclipses in the DR4 variability tables.
+        ``options`` are those of :func:`varixp.model.fit_ratio`, such as ``n_null``, the number of
+        repeats with shuffled times.
         """
+        given = timebasis is not None
+        if not given:
+            timebasis = self.timebasis()
+        elif isinstance(timebasis, type) or not hasattr(timebasis, "design"):
+            raise TypeError(
+                f"{timebasis!r} is not a pattern of change. Pass star.periodic(0.24), "
+                "vx.Eclipses(...), vx.Smooth(...), vx.States(...) or vx.Template(...)."
+            )
+        period = getattr(timebasis, "period", None)
+        if period:
+            self._check_length(period)
+        if period and getattr(timebasis, "epoch", 0.0) is None:
+            timebasis = replace(timebasis, epoch=self._time_of_minimum(period))
         options.setdefault("anchor", self.anchor())
-        fit = fit_ratio(self.spectra, self.steady, timebasis or self.timebasis(), **options)
+        fit = fit_ratio(self.spectra, self.steady, timebasis, **options)
+        if period and given:
+            best = products.refine_period(self.spectra, self.steady, period)
+            if not best.covered:
+                fit.verdict.warnings.append(TOO_FEW_DIGITS.format(period))
+            elif best.coarse:
+                fit.verdict.warnings.append(
+                    f"{_with_error(best)} d fits much better than the given period, "
+                    f"{period:.10g} d. `star.periodic({period:.10g})` refines it."
+                )
+        if is_bright([s.config.gate for s in self.spectra]):
+            fit.verdict.warnings.append(BRIGHT)
         if mask_warnings(self.spectra):
             fit.verdict.warnings.append(
                 "DPAC masked data in the transits of unusual brightness, perhaps the event itself. "
-                "Compare with dpac_masks=False."
+                "Compare with dpac_masks=False (`--ignore-dpac-masks`)."
             )
         return Analysis(self, fit)
 
@@ -412,24 +618,37 @@ class Analysis:
         self.fit = fit
 
     def __repr__(self) -> str:
-        return f"<varixp.Analysis Gaia DR4 {self.source.source_id}: {self.verdict}>"
+        return f"<varixp.Analysis {self.source.label}: {self.verdict}>"
 
     @property
     def verdict(self):
         """Whether the data support a change of colour, with the evidence."""
         return self.fit.verdict
 
+    def lightcurves(self, passbands=None, unit: str = "relative") -> LightCurve:
+        """Light curves with the fitted model, in a blue and a red window or in ``passbands``.
+
+        ``passbands`` and ``unit`` are those of :meth:`Source.lightcurves`.
+        """
+        if passbands is None and unit == "relative":
+            return self._two_curves
+        return products.light_curve(
+            self.source.spectra, self.fit, passbands or DEFAULT_WINDOWS, unit=unit
+        )
+
+    def line(self, centre: float | str, fwhm: float = 0.0) -> products.LineCurve:
+        """Flux and width of one spectral line in every transit. See :meth:`Source.line`."""
+        return products.line_curve(self.source.spectra, self.fit, centre, fwhm=fwhm)
+
     @cached_property
-    def lightcurves(self) -> LightCurve:
-        """Light curves in the default blue and red windows, with the fitted model."""
+    def _two_curves(self) -> LightCurve:
         return products.light_curve(self.source.spectra, self.fit, DEFAULT_WINDOWS)
 
-    def lightcurves_in(self, passbands) -> LightCurve:
-        """Light curves in other windows (nm) or named filters."""
-        return products.light_curve(self.source.spectra, self.fit, passbands)
+    def spectrum(self, *, time=None, phase=None, wavelength=None) -> Spectrum:
+        """Calibrated spectrum at a time or phase, with a 68% interval.
 
-    def spectrum(self, time=None, phase=None, wavelength=None) -> Spectrum:
-        """Calibrated spectrum at a time or phase, with a 68% interval."""
+        Times are Gaia days (BJD - 2455197.5). Without a period they must lie within the data.
+        """
         return products.spectrum_at(self.fit, time=time, phase=phase, wavelength=wavelength)
 
     def local_spectra(self, at=None, width: float | None = None, wavelength=None) -> list[Spectrum]:
@@ -451,9 +670,10 @@ class Analysis:
             wavelength=wavelength,
             exclude=self.fit.transit_id[~self.fit.used].tolist(),
         )
-        if basis.periodic:
-            for s, phase in zip(out, at, strict=True):
-                s.label, s.coordinate = f"Phase {phase:.2f}", float(phase)
+        for k, s in enumerate(out):
+            s.supported = self.verdict.supported
+            if basis.periodic:
+                s.label, s.coordinate = f"Phase {at[k]:.2f}", float(at[k])
         return out
 
     def parameters(self, star: StarParameters | None = None, n: int = 60) -> CycleParameters:
@@ -479,22 +699,22 @@ class Analysis:
         eclipsing binaries. The options are those of :meth:`Source.parameters`. The stars are
         treated as spheres, so the result is best when they are well apart.
         """
-        measured = self.source._measurements(parallax, infrared)
-        dust, found = self.source._known_dust(extinction, measured.parallax, rv)
+        known = self.source._measurements(parallax, infrared)
+        dust, found = self.source._known_dust(extinction, known.parallax, rv)
         options = {} if metallicity is None else {"metallicity": metallicity}
         pair = fit_binary(
             self.source.spectra,
             self.fit,
-            measured.data,
+            known.data,
             self.source.anchor(),
-            measured.parallax,
-            measured.infrared,
+            known.parallax,
+            known.infrared,
             dust,
             rv=rv,
             grid=grid,
             **options,
         )
-        if measured.uncorrected and measured.parallax:
+        if known.uncorrected and known.parallax:
             pair.warnings.append(UNCORRECTED)
         _report_dust(pair, found)
         ruwe = self.source.summary.get("ruwe")
@@ -523,15 +743,18 @@ class Analysis:
             for s, name in ((local[-1], "Brightest"), (local[0], "Faintest")):
                 s.label = name
             return [local[-1], local[0]]
-        x = self.fit.timebasis.grid(200)
+        x = products.moments(self.fit.timebasis, 200)
         level = self.fit.ratio(np.linspace(400, 950, 60), self.fit.timebasis.time_of(x)).mean(1)
         points = (("Brightest", x[level.argmax()]), ("Faintest", x[level.argmin()]))
         out = []
         for name, at in points:
             s = self.spectrum(time=float(self.fit.timebasis.time_of(at)))
-            s.label = (
-                f"{name}, phase {round(at, 2) + 0.0:.2f}" if self.fit.timebasis.periodic else name
-            )
+            basis, where = self.fit.timebasis, ""
+            if basis.periodic:
+                where = f", phase {round(at, 2) + 0.0:.2f}"
+            elif hasattr(basis, "state"):
+                where = f" ({basis.state(float(at))[0]})"
+            s.label = f"{name}{where}"
             s.coordinate = float(at)
             out.append(s)
         return out
@@ -540,7 +763,7 @@ class Analysis:
     def info(self) -> dict:
         """Facts shown in figure headers."""
         star = self.source.summary
-        out = {"source_id": self.source.source_id}
+        out = {"source_id": self.source.source_id, "name": self.source.name}
         out["g_mag"], out["bp_rp"] = star.get("phot_g_mean_mag"), star.get("bp_rp")
         parallax, error = self.source.parallax or (0.0, 0.0)
         if parallax > MIN_PARALLAX_SNR * error:
@@ -548,13 +771,23 @@ class Analysis:
         out["period"] = getattr(self.fit.timebasis, "period", None)
         return {key: value for key, value in out.items() if value is not None}
 
-    def dashboard(self, path=None):
-        """One-page figure. Saved if ``path`` is given."""
+    def quality(self) -> QualityReport:
+        """Which transits this fit used, and why it left out the others."""
+        report, fit = self.source.quality(), self.fit
+        table, ids = report.table.copy(), fit.transit_id.tolist()
+        used = table["transit_id"].map(dict(zip(ids, fit.used.tolist(), strict=True)))
+        why = table["transit_id"].map(dict(zip(ids, fit.reason, strict=True)))
+        known = table["reason"].where(table["reason"] != "", why)
+        table["used"], table["reason"] = used, known.where(~used, "")
+        return replace(report, table=table)
+
+    def dashboard(self, path=None, dark: bool = False):
+        """One-page figure. Saved if ``path`` is given, with ``dark=True`` for a dark page."""
         figure = plot.dashboard(
-            self.fit, self.lightcurves, self.depth_spectrum(), self.key_spectra(), self.info
+            self.fit, self.lightcurves(), self.depth_spectrum(), self.key_spectra(), self.info
         )
         if path:
-            plot.save(figure, path)
+            plot.save(figure, path, dark)
         return figure
 
     def animate(self, path, **options) -> Path:
@@ -562,18 +795,100 @@ class Analysis:
         draw = plot.animate_orbit if self.fit.timebasis.periodic else plot.animate_timelapse
         if self._use_local:
             options.setdefault("local", self.local_spectra())
-        return draw(self.fit, self.lightcurves, self.source.spectrum(), path, **options)
+        options.setdefault("title", self.source.label)
+        return draw(self.fit, self.lightcurves(), self.source.spectrum(), path, **options)
 
-    def report(self, path, animation: bool = True) -> Path:
-        """Self-contained HTML page with every figure."""
-        figures = {
-            "Overview": self.dashboard(),
-            "Is the colour change real?": plot.plot_verdict(self.verdict),
-            "Data quality": plot.plot_quality(self.source.quality()),
-        }
+    def report(self, path, animation: bool = True, parameters=None) -> Path:
+        """Self-contained HTML page with every figure.
+
+        ``parameters`` adds temperatures and radii: results of :meth:`parameters`,
+        :meth:`binary_parameters` or ``source.parameters()``, one or several. ``True`` works them
+        out, for both stars of an eclipsing binary and otherwise for the star and its cycle.
+        """
+        if Path(path).suffix.lower() not in (".html", ".htm"):
+            raise ValueError(
+                f"Cannot write {Path(path).name!r}. A report is a web page: use .html."
+            )
+        if parameters is True:
+            parameters = self._all_parameters()
+        elif parameters is None or parameters is False:
+            parameters = []
+        elif not isinstance(parameters, (list, tuple)):
+            parameters = [parameters]
+        with plot.passing_figures():
+            return self._write_report(path, animation, parameters)
+
+    def _write_report(self, path, animation: bool, parameters) -> Path:
+        figures, tables = {"Overview": self.dashboard()}, {}
+        for result in parameters:
+            heading = HEADINGS[type(result).__name__]
+            options = {}
+            if isinstance(result, StarParameters):
+                options = {"esa": self.source.esa_parameters}
+            figures[heading] = plot.draw(result, **options)
+            tables[heading] = to_table(result).to_pandas()
+        figures["Is the colour change real?"] = plot.plot_verdict(self.verdict)
         if not self.fit.timebasis.periodic:
             local = self.local_spectra()
             if len(local) > 1:
                 figures["Spectra through time"] = plot.plot_sequence(local)
-        movie = self.animate(Path(path).with_suffix(".gif")) if animation else None
-        return plot.write_report(path, figures, self.info, self.verdict, animation=movie)
+        figures["Data quality"] = plot.plot_quality(self.quality())
+        tables["Where these results come from"] = pd.DataFrame(
+            {"": name.replace("_", " "), " ": f"{v:.10g}" if isinstance(v, float) else str(v)}
+            for name, v in self._origin().items()
+            if v is not None
+        )
+        with TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            movie = self._film(Path(folder) / "film.gif") if animation else None
+            return plot.write_report(path, figures, self.info, self.verdict, tables, movie)
+
+    def _film(self, path: Path) -> Path | None:
+        """The animation, or None if no transit falls into the pattern of change."""
+        try:
+            return self.animate(path)
+        except NothingToShow as problem:
+            warnings.warn(f"The report has no animation. {problem}", stacklevel=3)
+            return None
+
+    def _all_parameters(self) -> list:
+        if isinstance(self.fit.timebasis, Eclipses):
+            return [self.binary_parameters()]
+        star = self.source.parameters()
+        return [star, self.parameters(star)] if self.verdict.supported else [star]
+
+    def export(self, folder, suffix: str = ".ecsv") -> list[Path]:
+        """Write the results as tables into a folder, and return the files.
+
+        They are the light curves, the spectra at the brightest and faintest moment (or one per
+        visit when bands or lines change), the light lost in each minimum, the verdict and the
+        quality of every transit. ``suffix`` is .ecsv, .csv, .fits, .vot or .parquet. The header of
+        each table says which star, model, calibration file and version of VariXP it comes from.
+        A .csv file has no header.
+        """
+        results = {
+            "lightcurves": self.lightcurves(),
+            "spectra": self.local_spectra() if self._use_local else self.key_spectra(),
+            "minima": self.depth_spectrum(),
+            "verdict": self.verdict,
+            "quality": self.quality(),
+        }
+        return [
+            save(result, Path(folder) / f"{name}.{suffix.lstrip('.')}", **self._origin())
+            for name, result in results.items()
+            if result
+        ]
+
+    def _origin(self) -> dict:
+        """What someone needs to know to get the same numbers again."""
+        basis = self.fit.timebasis
+        return {
+            "star": self.source.label,
+            "source_id": f"Gaia DR4 {self.source.source_id}",
+            "pattern": basis.name,
+            "period_days": getattr(basis, "period", None),
+            "epoch_days": getattr(basis, "epoch", None),
+            "wavelength_terms": self.fit.n_wavelength,
+            "dpac_masks": self.source._dpac_masks,
+            "verdict": str(self.verdict),
+            **self.source.provenance,
+        }

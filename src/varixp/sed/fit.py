@@ -10,9 +10,9 @@ from scipy.linalg import block_diag
 from scipy.optimize import least_squares, minimize_scalar
 from scipy.special import expit
 
-from ..core import BANDS, SteadySpectrum
+from ..core import BANDS, Result, SteadySpectrum
 from ..products.spectra import correct_coefficients, mean_coefficients
-from .atmospheres import OPTICAL, AtmosphereGrid, load_grid
+from .atmospheres import INFRARED_END, OPTICAL, AtmosphereGrid, load_grid
 from .dust import extinction_curve
 from .dustmap import MapExtinction
 from .infrared import ZERO_FLUX, InfraredData, filter_matrix
@@ -30,12 +30,43 @@ ERROR_LENGTHS = (8.0, 100.0)  # nm, over which model errors are alike: lines, an
 INSTRUMENT_FLOOR = {"bp": (0.0015, 40), "rp": (0.0011, 35)}
 OVERLAP, OVERLAP_ERROR = (625.0, 690.0), 0.3  # nm, and the error of VariXP's spectra there
 MIN_PARALLAX_SNR = 5.0
+NO_RADIUS = (
+    "No radius or luminosity: they need a parallax of at least 5 times its error. Pass "
+    "`parallax=(value, error)` in mas if you know the distance."
+)
 RIVAL_LIMIT = 8.0  # in log probability, how much worse a second solution may be
 DUST_NEARBY, DUST_PER_KPC = 0.03, 1.5  # mag, typical A0 without other knowledge
 DUSTY = 1.0  # mag, A0 in the dust map above which it may be far too low
 COOL, COOL_WIDTH = 4300.0, 50.0  # K, below this the models misfit, and A0 hides part of it
 STEPS = np.array([1e-3, 0.02, 0.02, 5e-3, 1e-3, 1e-3])  # for derivatives
 STARTS = ((4200.0, 0.2), (5800.0, 0.3), (5800.0, 2.0), (9000.0, 0.5), (15000.0, 2.0))  # K, mag
+MOST_DUST = 30.0  # mag of A0
+SCAN = (24, np.r_[np.linspace(0, 6, 13), np.arange(7.0, 19)])  # temperatures, and A0 in mag
+N_SCANNED = 3  # starts taken from each scan
+
+
+def measured(name: str, pair, low: float = -np.inf, high: float = np.inf):
+    """``pair`` as ``(value, error)``, checked. ``name`` is the option it was given as."""
+    if pair is None or isinstance(pair, MapExtinction):
+        return pair
+    try:
+        value, error = (float(x) for x in pair)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be (value, error), not {pair!r}.") from None
+    if not np.isfinite(value) or not 0 < error < np.inf:
+        raise ValueError(
+            f"{name} must be (value, error) with an error above zero, not ({value:g}, {error:g}). "
+            "Use a small error, such as 0.001, to hold it fixed."
+        )
+    if not low <= value <= high:
+        raise ValueError(f"{name} must lie between {low:g} and {high:g}, not {value:g}.")
+    return value, error
+
+
+def usable_parallax(pair) -> tuple[float, float] | None:
+    """The parallax if it gives a distance, otherwise None."""
+    pair = measured("parallax", pair)
+    return None if pair is None or pair[0] < MIN_PARALLAX_SNR * pair[1] else pair
 
 
 @dataclass
@@ -71,8 +102,8 @@ class CoefficientData:
         )
 
 
-@dataclass
-class StarParameters:
+@dataclass(repr=False)
+class StarParameters(Result):
     """Posterior of a star's parameters. ``summary`` holds medians and 68% limits."""
 
     samples: dict[str, np.ndarray]
@@ -99,22 +130,32 @@ class StarParameters:
             "logg": ("log g", "", 2),
             "metallicity": ("[M/H]", "", 2),
         }
-        lines = []
-        for name, (label, unit, digits) in labels.items():
-            if name in self.summary:
-                m, lo, hi = self.summary[name]
-                lines.append(
-                    f"{label:<14}{m:.{digits}f} +{hi - m:.{digits}f} -{m - lo:.{digits}f} {unit}"
-                )
+        lines = [
+            f"{label:<14}{with_limits(self.summary[name], digits)} {unit}"
+            for name, (label, unit, digits) in labels.items()
+            if name in self.summary
+        ]
         if self.dust_map is not None:
             lines.append(f"{'Dust map A0':<14}{self.dust_map}, used in the fit")
         return "\n".join([*lines, *self.warnings]).rstrip()
+
+    __repr__ = __str__
+
+
+def with_limits(limits: tuple[float, float, float], digits: int) -> str:
+    """Median, upper and lower error. Large errors need fewer decimals."""
+    middle, low, high = limits
+    error = max(min(high - middle, middle - low), 1e-9)
+    digits = int(np.clip(1 - np.floor(np.log10(error)), 0, digits))
+    return f"{middle:.{digits}f} +{high - middle:.{digits}f} -{middle - low:.{digits}f}"
 
 
 @lru_cache(maxsize=2)
 def _observable(grid: AtmosphereGrid) -> AtmosphereGrid:
     """Models at the optical wavelengths, then averaged over each infrared filter."""
     optical = np.eye(N_OPTICAL, len(grid.wavelength))
+    if grid.wavelength[-1] < INFRARED_END:  # these columns are not used then
+        return grid.averaged(np.vstack([optical, np.repeat(optical[-1:], len(ZERO_FLUX), axis=0)]))
     return grid.averaged(np.vstack([optical, filter_matrix(tuple(ZERO_FLUX), grid.wavelength)]))
 
 
@@ -156,10 +197,19 @@ class StarModel:
         rv: float = 3.1,
         grid: AtmosphereGrid | None = None,
     ):
+        grid = grid or load_grid()
+        lo, hi = grid.limits().T
+        if infrared is not None and grid.wavelength[-1] < INFRARED_END:
+            raise ValueError(
+                f"These models end at {grid.wavelength[-1]:g} nm. Infrared data need models up to "
+                f"{INFRARED_END:g} nm, or pass infrared={{}} to leave them out."
+            )
         self.data, self.infrared = data, infrared
-        self.parallax, self.extinction, self.metallicity = parallax, extinction, metallicity
+        self.parallax = measured("parallax", parallax)
+        self.extinction = measured("extinction", extinction, 0.0, MOST_DUST)
+        self.metallicity = measured("metallicity", metallicity, lo[2], hi[2])
         gaia = response()
-        self.grid = _observable(grid or load_grid())
+        self.grid = _observable(grid)
         self.modes = gaia.modes
         self.floor = _instrument_floor(data.coefficients)
         self.dimming = -0.4 * np.log(10) * extinction_curve(self.grid.wavelength, rv)
@@ -170,17 +220,20 @@ class StarModel:
             operator = np.vstack([operator, np.eye(operator.shape[1])[row]])
             self.y = np.r_[self.y, infrared.flux]
         self.operator = operator
-        lo, hi = self.grid.limits().T
         self.low = np.r_[np.log(lo[0]), lo[1], lo[2], 0.0, -60.0]
-        self.high = np.r_[np.log(hi[0]), hi[1], hi[2], 30.0, 0.0]
+        self.high = np.r_[np.log(hi[0]), hi[1], hi[2], MOST_DUST, 0.0]
         if parallax is not None:
             self.low, self.high = np.r_[self.low, np.log(0.5)], np.r_[self.high, np.log(2e5)]
         self.model_error, self.whiten = 0.02, None
 
-    def flux(self, p: np.ndarray, extend: bool = False) -> np.ndarray:
-        """Flux at Earth in W m-2 nm-1. Rows of ``p``: ln T, log g, [M/H], A0, ln(R/d), ln d."""
+    def flux(self, p: np.ndarray) -> np.ndarray:
+        """Flux at Earth in W m-2 nm-1. Rows of ``p``: ln T, log g, [M/H], A0, ln(R/d), ln d.
+
+        Hot stars of low gravity have no models. They get the lowest gravity there is, because a
+        gap would stop the fit at its edge.
+        """
         p = np.atleast_2d(p)
-        surface = self.grid.flux(np.exp(p[:, 0]), p[:, 1], p[:, 2], extend)
+        surface = self.grid.flux(np.exp(p[:, 0]), p[:, 1], p[:, 2], extend=True)
         return surface.astype(float) * np.exp(2 * p[:, 4:5] + p[:, 3:4] * self.dimming)
 
     def covariance(self, flux: np.ndarray, model_error: float) -> np.ndarray:
@@ -275,16 +328,32 @@ class StarModel:
     def optimise(self) -> list[np.ndarray]:
         """Best fit first, then any other solution that the data cannot rule out.
 
-        A hot star behind dust can look like a cooler one, so several temperatures are tried. The
-        errors are updated on the way and end up as those of the best fit.
+        A hot star behind dust can look like a cooler one, so a few starts are followed by a scan
+        of all temperatures and extinctions, with the errors of the best fit so far. The errors
+        end up as those of the best fit.
         """
-        found = []
-        for teff, a0 in STARTS:
-            p = self._start(teff, a0)
+
+        def follow(p: np.ndarray) -> tuple[float, np.ndarray]:
             for _ in range(3):
                 self.set_errors(p)
                 p = self._least_squares(p)
-            found.append((self._score(p), p))
+            return self._score(p), p
+
+        found = [follow(self._start(teff, a0)) for teff, a0 in STARTS]
+        for _ in range(3):
+            score, best = min(found, key=lambda item: item[0])
+            self.set_errors(best)
+            found += [follow(p) for p in self._scan()]
+            if min(score for score, _ in found) > score - 1:
+                break
+        for _ in range(3):  # with the errors of the best fit, another may turn out better
+            self.set_errors(min(found, key=lambda item: item[0])[1])
+            again = [self._least_squares(p) for _, p in found]
+            chance = [self.log_probability(p)[0] for p in again]
+            order = np.argsort(chance)[::-1]
+            found = [(self._score(again[k]), again[k]) for k in order]
+            if found[0][0] == min(score for score, _ in found):
+                break
         best = min(found, key=lambda item: item[0])[1]
         self.set_errors(best)
         best = self._least_squares(best)
@@ -295,6 +364,45 @@ class StarModel:
             if distinct and self.log_probability(p)[0] > limit:
                 out.append(p)
         return out
+
+    def _scan(self) -> list[np.ndarray]:
+        """Starts at the best temperatures of a coarse map, each with its best extinction."""
+        n_teff, a0 = SCAN
+        low, high = self.grid.limits()[0]
+        teff = np.geomspace(1.01 * low, 0.99 * high, n_teff)
+        p = np.zeros((n_teff * len(a0), len(self.low)))
+        p[:, 0], p[:, 3] = np.repeat(np.log(teff), len(a0)), np.tile(a0, n_teff)
+        p[:, 1], p[:, 2] = np.clip(4.0, self.low[1], self.high[1]), self.metallicity[0]
+        if self.parallax is not None:
+            p[:, 5] = np.log(1000 / self.parallax[0])
+        for _ in range(2):
+            self._resize(p)
+        cost = np.sum(self.residuals(p) ** 2, axis=1).reshape(n_teff, len(a0))
+        p = p[np.arange(n_teff) * len(a0) + cost.argmin(axis=1)]
+        step = STEPS[3]
+        for _ in range(4):  # the steps in extinction are far wider than its error
+            moved = p.copy()
+            moved[:, 3] += step
+            self._resize(moved)
+            rest, after = self.residuals(p), self.residuals(moved)
+            slope = (after - rest) / step
+            change = -np.sum(slope * rest, axis=1) / np.sum(slope**2, axis=1)
+            p[:, 3] = np.clip(p[:, 3] + np.clip(change, -0.5, 0.5), 0.0, self.high[3] - 1)
+            self._resize(p)
+        lowest = np.sum(self.residuals(p) ** 2, axis=1)
+        padded = np.pad(lowest, 1, constant_values=np.inf)
+        dips = np.flatnonzero((lowest <= padded[:-2]) & (lowest <= padded[2:]))
+        return list(p[dips[np.argsort(lowest[dips])][:N_SCANNED]])
+
+    def _resize(self, p: np.ndarray) -> None:
+        """Give each row its best size, and the gravity of an ordinary star of that size."""
+        model = self.flux(p) @ self._white_operator.T
+        scale = np.maximum(model @ self._white_y, 1e-9) / np.sum(model**2, axis=1)
+        p[:, 4] = np.clip(p[:, 4] + 0.5 * np.log(scale), self.low[4] + 0.01, self.high[4] - 0.01)
+        if self.parallax is not None:
+            radius = (p[:, 4] + p[:, 5] + np.log(PARSEC / R_SUN)) / np.log(10)
+            mass = _usual_mass(p[:, 0] / np.log(10), radius)
+            p[:, 1] = np.clip(SUN_LOGG + mass - 2 * radius, self.low[1], self.high[1])
 
     def _score(self, p: np.ndarray) -> float:
         """Minus twice the log likelihood, with the errors chosen for ``p``."""
@@ -332,9 +440,54 @@ class StarModel:
         ).x
 
 
-def sample(log_probability, starts: list[np.ndarray], spread, n_steps: int, rng) -> np.ndarray:
-    """Affine-invariant ensemble sampler (Goodman & Weare 2010): ``(n_steps, n_walkers, n)``."""
+class _Jumps:
+    """Proposals anywhere near the known solutions, so that walkers can change from one to another.
+
+    Walkers that only stretch between each other stay with the solution they started at, however
+    unlikely it is. These proposals are drawn from a Student t distribution around each solution,
+    with the shape that the walkers near it have found.
+    """
+
+    freedom = 4
+
+    def __init__(self, history: np.ndarray, solutions: np.ndarray, spread: np.ndarray):
+        n = history.shape[1]
+        away = [np.sum(((history - s) / spread) ** 2, axis=1) for s in solutions]
+        nearest, self.centre, root = np.argmin(away, axis=0), [], []
+        for k in range(len(solutions)):
+            near = history[nearest == k]
+            if len(np.unique(near[:, 0])) > 5 * n:
+                self.centre.append(np.median(near, axis=0))
+                shape = 1.3 * np.cov(near.T) + 1e-10 * np.diag(spread**2)
+                root.append(np.linalg.cholesky(shape))
+        self.centre, self.root = np.array(self.centre), np.array(root)
+
+    def draw(self, size: int, rng) -> np.ndarray:
+        k = rng.integers(len(self.centre), size=size)
+        normal = rng.standard_normal((size, self.centre.shape[1]))
+        wide = np.sqrt(self.freedom / rng.chisquare(self.freedom, size))
+        return self.centre[k] + wide[:, None] * np.einsum("nij,nj->ni", self.root[k], normal)
+
+    def log_density(self, p: np.ndarray) -> np.ndarray:
+        parts, power = [], 0.5 * (self.freedom + p.shape[1])
+        for centre, root in zip(self.centre, self.root, strict=True):
+            square = np.sum(np.linalg.solve(root, (p - centre).T) ** 2, axis=0)
+            size = np.log(np.diag(root)).sum()
+            parts.append(-power * np.log1p(square / self.freedom) - size)
+        return np.logaddexp.reduce(parts, axis=0)
+
+
+def sample(
+    log_probability, starts: list[np.ndarray], spread, n_steps: int, rng, solutions=None
+) -> np.ndarray:
+    """Chain of an ensemble of walkers: ``(n_steps, n_walkers, n)``.
+
+    Walkers stretch between each other (Goodman & Weare 2010). Every third step they jump to a
+    place near any of the ``solutions`` (default: ``starts``), so that each solution gets the share
+    of the walkers that its probability deserves. Drop at least the first sixth of the chain.
+    """
     n = len(starts[0])
+    solutions, jumps, learned = np.array(solutions or starts), None, max(n_steps // 6, 2)
     size = max(48, 8 * n)
     start = np.array([starts[k % len(starts)] for k in range(size)])
     walkers = start + spread * rng.standard_normal((size, n))
@@ -348,7 +501,19 @@ def sample(log_probability, starts: list[np.ndarray], spread, n_steps: int, rng)
     walkers = np.where(np.isfinite(value)[:, None], walkers, start)
     value = log_probability(walkers)
     half, chain = size // 2, []
-    for _ in range(n_steps):
+    for step in range(n_steps):
+        if step == learned:
+            history = np.concatenate(chain[learned // 2 :])
+            jumps = _Jumps(history, solutions, np.asarray(spread) * np.ones(n))
+        if jumps is not None and len(jumps.centre) and step % 3 == 0:
+            trial = jumps.draw(size, rng)
+            new = log_probability(trial)
+            back = jumps.log_density(walkers) - jumps.log_density(trial)
+            accept = np.log(rng.random(size)) < new - value + back
+            walkers = np.where(accept[:, None], trial, walkers)
+            value = np.where(accept, new, value)
+            chain.append(walkers.copy())
+            continue
         # Mix the two halves, so that walkers meet those from every solution.
         order = rng.permutation(size)
         walkers, value = walkers[order], value[order]
@@ -377,11 +542,11 @@ def fit_star(
 ) -> StarParameters:
     """Fit a model atmosphere behind dust to one mean spectrum.
 
-    ``parallax``, ``extinction`` (A0) and ``metallicity`` are ``(value, error)``. Without a good
-    parallax the radius and luminosity are left out, and only R/d is measured.
+    ``parallax``, ``extinction`` (A0) and ``metallicity`` are ``(value, error)``. Without a
+    parallax of at least 5 times its error, the radius and luminosity are left out, and only R/d
+    is measured.
     """
-    if parallax is not None and not parallax[0] > MIN_PARALLAX_SNR * parallax[1]:
-        parallax = None
+    parallax = usable_parallax(parallax)
     grid = grid or load_grid()
     model = StarModel(data, parallax, infrared, extinction, metallicity, rv, grid)
     solutions = model.optimise()
@@ -411,16 +576,30 @@ def fit_star(
 
 def _warnings(fit: StarParameters, model: StarModel) -> list[str]:
     out = []
+    if model.parallax is None:
+        out.append(NO_RADIUS)
     low, high = model.grid.limits()[0]
     if np.mean(fit.samples["teff"] < 1.01 * low) > 0.1:
         out.append(f"The star may be cooler than the models, which start at {low:.0f} K.")
     if np.mean(fit.samples["teff"] > 0.99 * high) > 0.1:
         out.append(f"The star may be hotter than the models, which end at {high:.0f} K.")
+    lowest = np.interp(fit.chain[:, 0], np.log(fit.grid.teff), fit.grid.lowest_logg.max(axis=1))
+    if np.mean(fit.samples["logg"] < lowest - 0.1) > 0.5:
+        out.append(
+            f"There are no models of such a low gravity at {fit['teff']:.0f} K. VariXP used those "
+            "of the lowest gravity there is."
+        )
+    if model.infrared is None and model.extinction is None:
+        out.append(
+            "Neither infrared magnitudes nor the dust map were used. The spectrum alone can take a "
+            "cool star for a hot one behind dust, so the true error may be far larger than given."
+        )
     middle, cool, hot = fit.summary["teff"]
     if hot - cool > 0.3 * middle:
+        map_left = "" if model.extinction else ", or let VariXP use its dust map"
         out.append(
             "The spectrum allows very different temperatures, each with its own extinction. Give "
-            "`extinction`, or let VariXP use its dust map."
+            f"`extinction`{map_left}."
         )
     if fit.model_error > 0.08:
         out.append(
