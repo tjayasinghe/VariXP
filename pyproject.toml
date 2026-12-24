@@ -74,7 +74,8 @@ Changelog = "https://github.com/tjayasinghe/VariXP/blob/main/CHANGELOG.md"
 path = "src/varixp/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "examples", "README.md", "CHANGELOG.md", "LICENSE", "CITATION.cff"]
+# With a leading slash, or a pattern would also match in other folders, such as .claude/worktrees.
+include = ["/src", "/tests", "/examples", "/README.md", "/CHANGELOG.md", "/LICENSE", "/CITATION.cff"]
 
 [tool.ruff]
 line-length = 100
