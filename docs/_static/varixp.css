@@ -14,6 +14,7 @@ body[data-theme="dark"] article img[src$=".gif"] { background: #fff; padding: 6p
 
 .sd-card { border: 1px solid var(--color-background-border); box-shadow: none !important; }
 .sd-card .sd-card-title { font-weight: 650; }
+.sd-card.wide { margin-bottom: 1rem; }
 .sd-card-img-top { padding: 8px; aspect-ratio: 16 / 9; object-fit: cover;
   object-position: top left; }
 

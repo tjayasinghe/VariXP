@@ -14,3 +14,4 @@ The first public version.
 - Dashboards, films, an HTML report that opens offline, and tables in ECSV, CSV, FITS, VOTable or Parquet.
 - A sample star, so that `varixp demo` works without any download.
 - A first catalogue of 141 eclipsing binaries.
+- [Tune a star](https://tjayasinghe.github.io/VariXP/tune-a-star.html): drag a filter across the spectrum of five stars in the browser.

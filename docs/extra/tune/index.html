@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tune a star | VariXP</title>
+<meta name="description" content="Drag a filter across the changing spectrum of a real star and watch its light curve follow. Gaia DR4 data, in your browser.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="../_static/icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="../index.html"><img src="../_static/logo-dark.svg" alt="VariXP documentation" width="97" height="32"></a>
+  <h1>Tune a star</h1>
+  <nav><a href="../tune-a-star.html">How it works</a><a href="https://github.com/tjayasinghe/VariXP">Code</a></nav>
+</header>
+
+<noscript><p class="message">This page does its sums in your browser, so it needs JavaScript. The <a href="../gallery.html">gallery</a> shows the same stars as pictures.</p></noscript>
+
+<main hidden>
+  <div class="stars" role="group" aria-label="Star"></div>
+
+  <section class="star" aria-label="The star">
+    <canvas id="disc" role="img"></canvas>
+    <div class="about">
+      <h2 id="name"></h2>
+      <p id="text"></p>
+      <p class="play"><button id="play" type="button"></button><span id="pace"></span></p>
+      <p id="verdict"></p>
+      <p id="drawing" class="small"></p>
+    </div>
+  </section>
+
+  <section class="bench" aria-label="Spectrum and light curve">
+    <p class="lead">Drag the window across the spectrum. The curve below is the star’s light through it.</p>
+    <div class="filters" role="group" aria-label="Filter"></div>
+    <div class="plot">
+      <canvas id="plot" role="img"></canvas>
+      <div id="whole" class="grip" role="slider" tabindex="0" aria-label="Position of the window"></div>
+      <div id="left" class="grip edge" role="slider" tabindex="0" aria-label="Blue edge of the window"></div>
+      <div id="right" class="grip edge" role="slider" tabindex="0" aria-label="Red edge of the window"></div>
+      <div id="tip" hidden></div>
+    </div>
+    <div class="readout">
+      <dl aria-live="polite">
+        <div><dt><i id="key-now"></i><span id="now-name"></span></dt><dd id="now"></dd></div>
+        <div id="held-row"><dt><i id="key-held" class="held"></i><span id="held-name"></span></dt><dd id="held"></dd></div>
+      </dl>
+      <div class="buttons">
+        <button id="hold" type="button">Hold this curve</button>
+        <button id="save-curve" type="button">Save curve</button>
+        <button id="save-points" type="button">Save points</button>
+      </div>
+    </div>
+    <p id="note" class="small" role="status"></p>
+    <div class="code"><pre><code id="code"></code></pre><button id="copy" type="button">Copy Python</button></div>
+  </section>
+</main>
+
+<footer><p>Data: ESA/Gaia/DPAC, <a href="https://creativecommons.org/licenses/by-nc/3.0/igo/">CC BY-NC 3.0 IGO</a>, prepared with VariXP. Bands show 68% intervals. Magnitudes are from the brightest to the faintest point of the curve.</p></footer>
+
+<script src="tune.js"></script>
+<script src="stars.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

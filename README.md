@@ -37,6 +37,9 @@ varixp demo
 
 The demo analyses the star above and writes a figure and a report that opens in your browser. The data come with the package.
 
+Or install nothing and [tune a star](https://tjayasinghe.github.io/VariXP/tune-a-star.html) in your browser: drag a filter across its
+spectrum, and the light curve follows.
+
 For any other star, fetch ESA's calibration file once (1.9 GB). Then a name is enough. The first load of a star asks the Gaia
 Archive, which can take a few minutes. After that it takes seconds.
 
