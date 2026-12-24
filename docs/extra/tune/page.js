@@ -464,7 +464,7 @@
       ].map((o, k) => ({ x: cx + 1.15 * unit * o.x, y: cy - 1.15 * unit * o.y, z: o.z, r: 1.15 * unit * s.orbit.radii[k], rgb: s.both[k], level: luminous[k] / top }));
       stars.forEach((o) => glow(o.x, o.y, o.r, o.rgb, o.level * level));
       stars.sort((a, b) => a.z - b.z).forEach((o) => ball(o.x, o.y, o.r, o.rgb, o.level));
-    } else if (s.key === "touching-pair") {
+    } else if (s.key === "contact-binary") {
       const turn = 2 * Math.PI * state.phase, apart = 0.36 * size, r = 0.155 * size;
       const wide = r * (1 + 0.16 * Math.abs(Math.sin(turn)));
       const stars = [1, -1].map((side) => ({ x: cx + (side * apart * Math.sin(turn)) / 2, y: cy - (side * 0.1 * apart * Math.cos(turn)) / 2, z: side * Math.cos(turn) }));

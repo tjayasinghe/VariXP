@@ -23,7 +23,7 @@ def tune():
 
 
 @needs_node
-@pytest.mark.parametrize("key", ["touching-pair", "quiet-star"])
+@pytest.mark.parametrize("key", ["contact-binary", "quiet-star"])
 def test_the_page_repeats_varixp(tune, key, tmp_path):
     star, result = tune.analyse(key)
     data = tmp_path / "stars.js"

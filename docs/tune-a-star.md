@@ -40,15 +40,15 @@ It runs in your browser, on a phone too. There is nothing to install.
 
 | Star | Gaia DR4 number | Why it is here |
 |---|---|---|
-| Touching pair | 203551385701760 | the star of `varixp demo` |
+| Contact binary | 203551385701760 | the star of `varixp demo` |
 | IQ Persei | 246797724301643904 | a hot and a cool star, so the two eclipses differ most in blue |
 | RR Lyrae star | 6275814115655025024 | hotter and bluer when it is bright |
 | Cepheid | 2020938380858128896 | the best covered of the five, with 177 passages |
 | Quiet star | 288832256435328 | what "nothing happens" looks like |
 
 The drawing beside the spectrum is there to help you picture the star. Its colour and brightness follow the spectrum. IQ Persei is
-drawn to scale from [VariXP's fit](guide/binaries.md) to its eclipses, except that its glow is not real. The touching pair is a sketch, because it is
-too close for that fit. The changes in size of the two pulsating stars are drawn eight times too large, and
+drawn to scale from [VariXP's fit](guide/binaries.md) to its eclipses, except that its glow is not real. The contact binary is a sketch, because its
+stars are too close for that fit. The changes in size of the two pulsating stars are drawn eight times too large, and
 [their shape is uncertain](limits.md#through-a-cycle).
 
 ## Can I trust the numbers?

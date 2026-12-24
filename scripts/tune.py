@@ -44,12 +44,11 @@ N_PHASE = 200
 CREDIT = "ESA/Gaia/DPAC, licence CC BY-NC 3.0 IGO. Prepared with VariXP."
 
 STARS = {
-    "touching-pair": {
-        "name": "Touching pair",
+    "contact-binary": {
+        "name": "Contact binary",
         "source_id": 203551385701760,
         "load": 'vx.sample()',
-        "text": "Two cool stars so close that they almost touch. Each hides the other once per "
-        "orbit.",
+        "text": "Two cool stars that touch. Each hides the other once per orbit.",
         "drawing": "A sketch, not to scale. The colour comes from the spectrum.",
     },
     "iq-persei": {
@@ -90,7 +89,7 @@ def analyse(key):
     """The star and its fit, as the page's line of Python makes them."""
     warnings.filterwarnings("ignore")
     known = STARS[key]
-    if key == "touching-pair":
+    if key == "contact-binary":
         star = vx.sample()
     elif key == "quiet-star":
         star = vx.sample("quiet star")
