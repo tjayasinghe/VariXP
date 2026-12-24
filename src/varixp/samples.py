@@ -15,8 +15,8 @@ SAMPLES = ("eclipsing binary", "quiet star")
 def sample(name: str = "eclipsing binary") -> Source:
     """A real star that comes with VariXP. It needs no calibration file and no internet.
 
-    * ``"eclipsing binary"``: Gaia DR4 203551385701760, G = 13.4, two stars that nearly touch and
-      circle each other in 5.8 hours.
+    * ``"eclipsing binary"``: Gaia DR4 203551385701760, G = 13.4, a contact binary: two
+      stars that touch and circle each other in 5.8 hours.
     * ``"quiet star"``: Gaia DR4 288832256435328, G = 13.7, whose colour does not change. Use it to
       see what "no change" looks like.
 

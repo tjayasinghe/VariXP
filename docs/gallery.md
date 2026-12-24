@@ -2,7 +2,7 @@
 
 Real stars from Gaia DR4, each drawn with the lines of code beside it. `python scripts/gallery.py` draws them all again.
 
-## Two stars that nearly touch
+## A contact binary
 
 The brightness drops twice in each 5.8-hour orbit. Both eclipses are deeper in blue. This star comes with the package.
 

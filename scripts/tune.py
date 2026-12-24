@@ -77,7 +77,7 @@ STARS = {
         "source_id": 288832256435328,
         "load": 'vx.sample("quiet star")',
         "text": "Nothing happens here. The period is made up, and the wiggle is what noise looks "
-        "like. A good tool has to say so.",
+        "like.",
         "drawing": "Steady. The colour comes from the spectrum.",
     },
 }  # fmt: skip
