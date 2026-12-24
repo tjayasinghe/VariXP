@@ -14,7 +14,7 @@
   <a href="https://github.com/tjayasinghe/VariXP/actions/workflows/tests.yml"><img src="https://github.com/tjayasinghe/VariXP/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
   <a href="https://tjayasinghe.github.io/VariXP/"><img src="https://img.shields.io/badge/docs-online-1c64b8" alt="Documentation"></a>
   <img src="https://img.shields.io/badge/python-3.11%20to%203.14-1c64b8" alt="Python 3.11 to 3.14">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-BSD--3--Clause-1c64b8" alt="BSD 3-clause licence"></a>
+  <a href="#licence"><img src="https://img.shields.io/badge/licence-BSD--3%20code%2C%20CC%20BY--NC%20data-1c64b8" alt="Licence: BSD 3-clause for the code, CC BY-NC for the data"></a>
 </p>
 
 <picture>
@@ -199,5 +199,11 @@ together with the Gaia mission and GaiaXPy. Some results build on more work, so 
 This work uses data from the European Space Agency mission Gaia, processed by the Gaia Data Processing and Analysis Consortium
 (DPAC). VariXP is not an ESA product.
 
-The code has a [BSD 3-clause licence](LICENSE). The data files that come with it have [terms of their own](src/varixp/data/LICENSE-DATA.md),
-and Gaia's are for non-commercial use.
+## Licence
+
+- **The code** has a [BSD 3-clause licence](LICENSE).
+- **The Gaia data** in the package, two sample stars and a small part of ESA's calibration, come from ESA/Gaia/DPAC under
+  [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/). You may share them with that credit, but not use them
+  commercially. ESA's terms also hold for the Gaia data that VariXP downloads.
+
+[LICENSE-DATA.md](src/varixp/data/LICENSE-DATA.md) lists every data file and its source.

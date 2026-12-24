@@ -62,6 +62,13 @@ VariXP was tested on real stars with known answers: published binaries, Cepheids
 that were added by hand. [All results are here](validation.md), the good and the bad. [What to watch out for](limits.md) lists
 the situations in which it goes wrong.
 
+## Licence
+
+The code has a [BSD 3-clause licence](https://github.com/tjayasinghe/VariXP/blob/main/LICENSE). The Gaia data in the package
+come from ESA/Gaia/DPAC under [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/): share them with that credit,
+but do not use them commercially.
+[This list](https://github.com/tjayasinghe/VariXP/blob/main/src/varixp/data/LICENSE-DATA.md) names every data file and its source.
+
 ```{toctree}
 :hidden:
 :caption: Start

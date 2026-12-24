@@ -22,6 +22,8 @@ def sample(name: str = "eclipsing binary") -> Source:
 
     The spectra, photometry and catalogue values are those of the Gaia Archive. Only the model
     atmospheres and the dust map, for temperatures and radii, are downloaded when first needed.
+
+    Credit: ESA/Gaia/DPAC, licence CC BY-NC 3.0 IGO, so not for commercial use.
     """
     if name not in SAMPLES:
         raise ValueError(f"There is no sample {name!r}. Choose from: {', '.join(SAMPLES)}.")

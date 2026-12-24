@@ -8,7 +8,8 @@ dynamic = ["version"]
 description = "Time-resolved spectroscopy with Gaia DR4: how the spectra of variable stars change"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "BSD-3-Clause"
+# The code, and the Gaia data that come with it: see LICENSE-DATA.md.
+license = "BSD-3-Clause AND LicenseRef-CC-BY-NC-3.0-IGO"
 license-files = ["LICENSE", "src/varixp/data/LICENSE-DATA.md"]
 authors = [{ name = "Tharindu Jayasinghe" }]
 keywords = [
