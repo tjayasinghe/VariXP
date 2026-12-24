@@ -16,9 +16,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-from fontTools.ttLib import TTFont
-from matplotlib import get_data_path
-from matplotlib.font_manager import fontManager
 from matplotlib.text import Text
 from PIL import Image
 
@@ -248,7 +245,7 @@ def star(name):
         fit.verdict.warnings.append("Only 4 visits, so the test has little power.")
     if name == "many":
         windows = SIX
-        eclipses = [("Primary eclipse at phase 0.000 (deepest minimum)", 0.0), *ECLIPSES[1:]]
+        eclipses = [("Primary eclipse at phase 0.000 (deepest)", 0.0), *ECLIPSES[1:]]
     if name != "few":
         reject(fit, [4, 30, 41])
     return {
@@ -373,31 +370,23 @@ def test_words_never_overlap_in_one_column(name):
         check_text(fig)
 
 
-@pytest.fixture
-def tall_font(tmp_path, monkeypatch):
-    """A font whose lines are 1.25 times its size, as in Helvetica Neue on a Mac."""
-    font = TTFont(get_data_path() + "/fonts/ttf/DejaVuSans.ttf")
-    up, down = (round(x * font["head"].unitsPerEm) for x in (1.0, -0.25))
-    font["OS/2"].sTypoAscender, font["OS/2"].sTypoDescender, font["OS/2"].sTypoLineGap = up, down, 0
-    font["hhea"].ascent, font["hhea"].descent, font["hhea"].lineGap = up, down, 0
-    for record in font["name"].names:
-        if record.nameID in (1, 4, 16):
-            record.string = "Tall Sans"
-    font.save(tmp_path / "tall.ttf")
-    monkeypatch.setattr(fontManager, "ttflist", list(fontManager.ttflist))
-    fontManager.addfont(tmp_path / "tall.ttf")
-    monkeypatch.setattr(st, "fonts", lambda: ("Tall Sans", "DejaVu Sans"))
-    st.text_width.cache_clear()
-    yield
-    st.text_width.cache_clear()
-
-
 @pytest.mark.parametrize("width", ["single", "double"])
 @pytest.mark.parametrize("name", ["unsupported", "many"])
 def test_words_never_overlap_in_a_font_with_tall_lines(name, width, tall_font):
-    for kind, fig in draw_all(name, width=width).items():
-        if (name, width, kind) != ("many", "single", "depth"):  # one label is too long for it
-            check_text(fig)
+    for fig in draw_all(name, width=width).values():
+        check_text(fig)
+
+
+@pytest.mark.parametrize("canvas", ["agg", "pdf", "svg"])
+def test_drawing_keeps_the_resolution_of_the_figure(canvas):
+    drawn = star("supported")["light_curve"]
+    plt.switch_backend(canvas)
+    try:
+        fig, ax = plt.subplots(dpi=200)
+        plot.plot_light_curve(drawn, ax=ax)
+        assert fig.dpi == 200
+    finally:
+        plt.switch_backend("agg")
 
 
 def test_periodogram_marks_best_period():

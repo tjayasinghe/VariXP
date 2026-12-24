@@ -178,8 +178,9 @@ you publish a number.
 - [Python reference](https://tjayasinghe.github.io/VariXP/api.html): every object and its methods
 - [A first catalogue](catalogue/README.md): temperatures and radii of 141 eclipsing binaries
 
-VariXP builds on [GaiaXPy](https://gaia-dpci.github.io/GaiaXPy-website/), which calibrates Gaia's mean spectra and describes the
-instrument for each transit. Use GaiaXPy alone if you need mean spectra or their synthetic photometry.
+VariXP builds on [GaiaXPy](https://gaia-dpci.github.io/GaiaXPy-website/), which calibrates Gaia's mean spectra, describes the
+instrument for each transit and can fit your own models to the epoch spectra. Use GaiaXPy alone if you need mean spectra or
+their synthetic photometry.
 
 ## Help and contributions
 
