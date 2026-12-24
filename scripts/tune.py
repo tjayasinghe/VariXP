@@ -35,7 +35,7 @@ PAGE = Path(__file__).resolve().parents[1] / "docs" / "extra" / "tune"
 FILTERS = {  # as VariXP calls them -> as the page does
     "LSST g": "Rubin g", "LSST r": "Rubin r", "LSST i": "Rubin i", "LSST z": "Rubin z",
     "Johnson B": "Johnson B", "Johnson V": "Johnson V", "Cousins I": "Cousins I",
-    "Gaia G": "Gaia G",
+    "Gaia G": "Gaia G", "Gaia BP": "Gaia BP", "Gaia RP": "Gaia RP",
 }  # fmt: skip
 FINE = np.arange(-5.0, 65.0, 0.05)  # pseudo-wavelengths of the table in light_curve
 RANGE = (380, 1000)  # nm, over which the fitted change can vary

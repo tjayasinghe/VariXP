@@ -233,13 +233,20 @@
     };
   }
 
-  function text(words, x, y, { align = "left", colour = QUIET, size = 13, base = "alphabetic" } = {}) {
+  function text(words, x, y, { align = "left", colour = QUIET, size = 13, base = "alphabetic", halo = 0 } = {}) {
     pen.font = `${size}px ${FONT}`;
     pen.textAlign = align;
     pen.textBaseline = base;
+    if (halo) { // keeps a line that runs behind the words from crossing them
+      pen.strokeStyle = "#000"; pen.lineWidth = halo; pen.lineJoin = "round";
+      pen.strokeText(words, x, y);
+    }
     pen.fillStyle = colour;
     pen.fillText(words, x, y);
   }
+
+  /** The window as far as the plot shows it: Gaia BP starts bluer. */
+  const seen = (band) => band.window.map((w) => Math.min(Math.max(w, kit.range[0]), kit.range[1]));
 
   function ticks(lo, hi, most) {
     const rough = (hi - lo) / most, ten = 10 ** Math.floor(Math.log10(rough));
@@ -266,7 +273,7 @@
 
   function drawPlot() {
     fit(plot, pen);
-    const L = layout(), s = state.star, { grid } = kit, [lo, hi] = state.band.window;
+    const L = layout(), s = state.star, { grid } = kit, [lo, hi] = seen(state.band);
     const first = grid.findIndex((w) => w >= kit.range[0]), n = grid.findIndex((w) => w >= kit.range[1]) - first + 1;
     const x = (i) => L.nm(grid[first + i]), colour = drawn.colour;
     const shape = s.shapeAt(state.phase), step = x(1) - x(0);
@@ -314,11 +321,6 @@
     pen.strokeStyle = "#6b737d";
     trace(x, (i) => L.flux(s.top[first + i]), n);
     pen.stroke();
-    const above = L.flux(shape[s.labelled]) - L.flux(s.top[s.labelled]);
-    if (above > 16) {
-      const reach = Math.ceil(50 / step), clear = L.flux(Math.max(...s.top.slice(s.labelled - reach, s.labelled + reach + 1)));
-      text("at its brightest", L.nm(grid[s.labelled]), clear - 7, { align: "center", size: 12 });
-    }
     pen.lineWidth = 1.75;
     pen.strokeStyle = INK;
     trace(x, (i) => L.flux(shape[first + i]), n);
@@ -336,6 +338,12 @@
       trace(x, (i) => L.base - passes[first + i] * (L.base - box.top - 6), n);
       pen.stroke();
       pen.setLineDash([]);
+    }
+
+    const above = L.flux(shape[s.labelled]) - L.flux(s.top[s.labelled]);
+    if (above > 16) {
+      const reach = Math.ceil(50 / step), clear = L.flux(Math.max(...s.top.slice(s.labelled - reach, s.labelled + reach + 1)));
+      text("at its brightest", L.nm(grid[s.labelled]), clear - 7, { align: "center", size: 12, halo: 5 });
     }
 
     // Axes of the spectrum.
@@ -402,7 +410,7 @@
 
   function place() {
     if (!state.star || !plot.clientWidth) return;
-    const L = layout(), [lo, hi] = state.band.window, free = isFree(state.band);
+    const L = layout(), [lo, hi] = seen(state.band), free = isFree(state.band);
     const set = (el, x, w, now, words) => {
       Object.assign(el.style, { left: `${x}px`, top: `${box.top}px`, height: `${L.base - box.top}px` });
       if (w !== null) el.style.width = `${w}px`;
