@@ -18,6 +18,7 @@ GALLERY = Path(__file__).resolve().parents[1] / "docs" / "gallery"
 WIDTH = 1600  # pixels, twice what a page shows
 RR_LYRAE, CEPHEID, SYMBIOTIC = 6275814115655025024, 2020938380858128896, 4285195248971297920
 BRIGHT_BINARY, IQ_PERSEI = 544743587681792, 246797724301643904
+CETUS = "02:38:00 +07:15:00"  # the block of ESA's bulk files here holds 2450 stars
 
 
 def draw(result, name):
@@ -93,6 +94,10 @@ def periodogram():
     draw(vx.sample().periodogram(), "periodogram")
 
 
+def screen():
+    draw(vx.screen(CETUS), "screen")
+
+
 ALL = (
     eclipsing_binary,
     rr_lyrae,
@@ -107,6 +112,7 @@ ALL = (
     line,
     two_stars,
     periodogram,
+    screen,
 )
 
 if __name__ == "__main__":

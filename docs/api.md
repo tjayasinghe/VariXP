@@ -11,6 +11,7 @@ Start
 .. autofunction:: varixp.load
 .. autofunction:: varixp.sample
 .. autofunction:: varixp.batch
+.. autofunction:: varixp.screen
 .. autofunction:: varixp.save
 
 A star
@@ -57,6 +58,7 @@ Every result has ``plot()``, ``save(path)``, ``to_table()`` and ``to_pandas()``.
 .. autoclass:: varixp.sed.BinaryParameters
 .. autoclass:: varixp.sed.Explanation
 .. autoclass:: varixp.sed.Cause
+.. autoclass:: varixp.Screen
 
 Figures
 -------
@@ -77,6 +79,7 @@ Files and downloads
 .. autofunction:: varixp.io.read_epochs
 .. autofunction:: varixp.io.fetch_photometry
 .. autofunction:: varixp.io.fetch_mean_spectrum
+.. autofunction:: varixp.io.archive.look_up
 .. autofunction:: varixp.io.cache_dir
 
 Simulated data

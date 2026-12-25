@@ -10,6 +10,8 @@ _HOME = {
     "load": "source",
     "sample": "samples",
     "save": "export",
+    "screen": "screens",
+    "Screen": "screens",
     "Eclipses": "model",
     "Periodic": "model",
     "Smooth": "model",

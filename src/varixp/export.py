@@ -57,10 +57,11 @@ def to_table(result) -> Table:
 
     Light curves have one row per transit and passband, spectra one per wavelength, periodograms
     one per frequency, sensitivities one per change that was tried, quality reports one per transit
-    and photometer, stellar parameters one per quantity, and explanations one per cause. A list of
-    spectra becomes one table, told apart by the column ``label``.
+    and photometer, stellar parameters one per quantity, explanations one per cause, and screens
+    one per star. A list of spectra becomes one table, told apart by the column ``label``.
     """
     from .products import LineCurve, Sensitivity
+    from .screens import Screen
     from .sed import BinaryParameters, CycleParameters, Explanation, StarParameters
 
     if isinstance(result, LightCurve):
@@ -77,6 +78,8 @@ def to_table(result) -> Table:
         table = _sensitivity(result)
     elif isinstance(result, Explanation):
         table = _explanation(result)
+    elif isinstance(result, Screen):
+        table = _screen(result)
     elif isinstance(result, Verdict):
         table = _verdict(result)
     elif isinstance(result, (StarParameters, BinaryParameters)):
@@ -253,6 +256,30 @@ def _sensitivity(result) -> Table:
         "limit_high": result.interval[1],
         "half_found": result.half,
         "p_value_of_star": result.p_value,
+        "warnings": " ".join(result.warnings) or None,
+    }
+    return table
+
+
+def _screen(result) -> Table:
+    table = Table.from_pandas(result.table)
+    units = {"g_mag": u.mag, "bp_rp": u.mag, "brightness_range": u.mag, "ra": u.deg, "dec": u.deg}
+    for name, unit in units.items():
+        table[name].unit = unit
+    words = {
+        "score": "Minus log10 of the share of constant stars that change colour as much",
+        "signs": "Signs of a change of colour that stand out",
+        "colour_scatter": "Scatter of 400-500 nm against 750-900 nm beyond the errors, a fraction",
+        "brightness_range": "Range that holds 90% of the transits",
+        "left_out": "Transits 20 times brighter or fainter than usual, not used",
+        "class": "Most probable class of variable star in Gaia DR4",
+        "neighbour": "Another star whose light can fake a change of colour",
+    }
+    for name, text in words.items():
+        table[name].description = text
+    table.meta |= {
+        "place": result.place,
+        "limit": result.limit,
         "warnings": " ".join(result.warnings) or None,
     }
     return table

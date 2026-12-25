@@ -17,6 +17,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -78,6 +79,35 @@ def fetch_rows(product: str, source_id: int, columns: list[str] | None = None):
     return table, " ".join(dict.fromkeys(b["url"] for b in blocks))
 
 
+def blocks_with(product: str, pixels: np.ndarray, refresh: bool = False) -> list[dict]:
+    """Blocks whose range covers any of these HEALPix pixels of level 12, in the order of the sky.
+
+    Each has ``url``, ``group``, the smallest and largest ``source_id`` as ``min`` and ``max``, and
+    in ``split`` those of the two that continue in another block.
+    """
+    pixels = np.unique(np.asarray(pixels, np.int64))
+    files = _files(product, refresh)
+    names = _regions(files)
+    found = {region_of(int(p) << 10 << 35, names) for p in np.unique(pixels >> 10)}  # level 7
+    chosen = []
+    for region in sorted(found - {None}):
+        index = sorted(
+            _region_index(product, region, files, refresh)[0], key=lambda b: (b["min"], b["max"])
+        )
+        for before, b, after in zip([None, *index[:-1]], index, [*index[1:], None], strict=True):
+            first = np.searchsorted(pixels, b["min"] >> 35)
+            if first < len(pixels) and pixels[first] <= b["max"] >> 35:
+                split = [b["min"]] if before and before["max"] == b["min"] else []
+                split += [b["max"]] if after and after["min"] == b["max"] else []
+                chosen.append(b | {"split": split})
+    return chosen
+
+
+def read_block(block: dict) -> pa.Table:
+    """All rows of a block, about 130 MB to download."""
+    return _read_block(block, None, None)
+
+
 def region_of(source_id: int, regions: set[str]) -> str | None:
     """Name of the region that contains a source, or ``None`` if no region does."""
     pixel = int(source_id) >> 35  # HEALPix level 12, nested
@@ -108,9 +138,17 @@ def _index(product: str, source_id: int, refresh: bool) -> tuple[list[dict], boo
     Reads the footers only, then keeps the result.
     """
     files = _files(product, refresh)
-    region = region_of(source_id, {f.split("region=")[1].split("/")[0] for f in files})
+    region = region_of(source_id, _regions(files))
     if region is None:
         return [], refresh
+    return _region_index(product, region, files, refresh)
+
+
+def _regions(files: list[str]) -> set[str]:
+    return {f.split("region=")[1].split("/")[0] for f in files}
+
+
+def _region_index(product: str, region: str, files: list[str], refresh: bool):
     path = cache.entry("bulk", f"{product.split('/')[-1]}_{region}.json")
     fresh = []
 
@@ -132,7 +170,7 @@ def _blocks(url: str) -> list[dict]:
     return [{"url": url, "group": k, "min": r.min, "max": r.max} for k, r in enumerate(ranges)]
 
 
-def _read_block(block: dict, source_id: int, columns: list[str] | None) -> pa.Table:
+def _read_block(block: dict, source_id: int | None, columns: list[str] | None) -> pa.Table:
     parquet = pq.ParquetFile(RangeReader(block["url"]), pre_buffer=False)
     names = columns or parquet.schema_arrow.names
     group = parquet.metadata.row_group(block["group"])
@@ -149,7 +187,7 @@ def _read_block(block: dict, source_id: int, columns: list[str] | None) -> pa.Ta
         source = pq.ParquetFile(RangeReader(block["url"]), pre_buffer=False)
         wanted = list(dict.fromkeys(["source_id", *share]))
         table = source.read_row_group(block["group"], columns=wanted, use_threads=False)
-        return table.filter(pc.equal(table["source_id"], source_id))
+        return table if source_id is None else table.filter(pc.equal(table["source_id"], source_id))
 
     with ThreadPoolExecutor(len(shares)) as pool:
         parts = list(pool.map(read, shares))

@@ -12,6 +12,7 @@ In short:
 | Does it find a real change of 1%? | In 83% of tries for bright stars, 30% for faint ones |
 | Is the size right? | The median is 99 to 100% of the truth |
 | If it finds nothing, is the limit right? | Of new changes at the 95% limit, 95 to 97% were found |
+| Are the scores of a screen right? | 1.1% of constant stars got a score of 2 and 0.09% a score of 3, where 1% and 0.1% were promised |
 | If it names the cause of a change, is that right? | In all 116 cases, out of 420 changes of known cause. For most of the others it could not tell |
 | Do the 68% intervals mean 68%? | They held the truth in 66% of 480 tries |
 | Do the calibrated spectra agree with ESA's? | Within 0.9% in shape for the median star |
@@ -115,6 +116,45 @@ that did not set the limit they are counted under.
 So about four in ten stars with a warning show nothing unusual. ESA's own table of crowded transits is not used. In the first patch,
 only 110 of the 941 neighbours that it lists there are in Gaia's catalogue, and only 18% of the transits with a neighbour have an
 estimate of its light, so the table cannot tell which ones matter.
+
+## Screens
+
+[`vx.screen()`](guide/screen.md) compares each star with constant stars: those that Gaia's variability analysis calls
+`NON_VARIABLE`, without a close neighbour. There are 5368 of them, in 13 patches of sky. The script is `scripts/measure_screen.py`.
+
+| Check | Result |
+|---|---|
+| Constant stars with a score of 1, 2 and 3, judged by a table that was made from the other half of them | 10.2%, 1.06% and 0.09%, where 10%, 1% and 0.1% were promised |
+| The same for a score of 2 in each of three large patches | 0.3%, 0.9% and 1.5% |
+| Changes of brightness by 10 to 50%, equal at all wavelengths, added to the constant stars | 0.8% got a score of 2, and 0.06% a score of 3 |
+| 60 random stars that were not used for the table | 1 star with a score of 3, and it has a close neighbour |
+| Spectra too bright for the star by more than 5% and by more than half of its range | 2 of 5370 constant stars, and none of 139 eclipsing binaries, 10 RR Lyrae stars and 36 long-period variables |
+| 139 published eclipsing binaries that were not used either | 57% with a score of 3, and 75% with a score of 2 |
+
+Above a score of 3.5 there are too few constant stars to test it: 3 were found where 2 were expected.
+
+The three large patches hold 5611 stars, and 245 of them have a score of 3 or more. A close neighbour explains 183, and four more have
+spectra that are 45 to 60% too bright for the star. Of the 58 that are left, Gaia lists 56 as variable, although VariXP did not use that. The other way round, only 7% of the 863 stars that Gaia lists as
+variable and that have no close neighbour pass. Most of them change by too little, or at all wavelengths alike.
+
+| Class in Gaia DR4, without a close neighbour | Stars | Score of 3 or more |
+|---|---|---|
+| RR Lyrae | 10 | 100% |
+| Long-period variables | 36 | 58% |
+| Eclipsing binaries | 19 | 53% |
+| Short-timescale variables | 121 | 40% |
+| Rotating stars with spots | 416 | 6% |
+
+Changes of known size were added to each constant star, after the step that removes the instrument. Waves had periods of 0.2 to 30
+days, slow drifts 200 to 3000 days. Dips last for 8% of a period, and bursts fade within 30 days.
+
+| Found with a score of 3 | G = 11 to 12.5 | 12.5 to 13.5 | 13.5 to 14.5 | 14.5 to 15.2 | 15.2 to 16 |
+|---|---|---|---|---|---|
+| Wave of 5% | 100% | 99% | 78% | 24% | 1% |
+| Drift of 5% | 100% | 100% | 97% | 65% | 10% |
+| Dip of 5% | 52% | 37% | 10% | 1% | 0% |
+| Burst of 5% | 58% | 37% | 15% | 11% | 4% |
+| Wave of 5% in a star that also changes its brightness by 50% | 100% | 100% | 99% | 96% | 76% |
 
 ## Published stars, repeated
 

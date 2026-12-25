@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 import matplotlib.pyplot as plt
 
-from .. import core, products, sed
+from .. import core, products, screens, sed
 from .animate import animate_orbit, animate_timelapse
 from .binary import plot_binary
 from .causes import plot_causes
@@ -23,6 +23,7 @@ from .limits import plot_sensitivity
 from .lines import plot_line
 from .parameters import plot_cycle, plot_parameters
 from .report import write_report
+from .screen import plot_screen
 from .style import save
 
 _FIGURES = (
@@ -36,6 +37,7 @@ _FIGURES = (
     (sed.CycleParameters, plot_cycle),
     (sed.BinaryParameters, plot_binary),
     (sed.Explanation, plot_causes),
+    (screens.Screen, plot_screen),
 )
 
 

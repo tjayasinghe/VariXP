@@ -105,6 +105,17 @@ vx.sample().periodogram().plot()
 
 ![Periodogram of the eclipsing binary](gallery/periodogram.webp)
 
+## Thousands of stars at once
+
+Which stars in a patch of Cetus change colour? One score for each, without a period. [More](guide/screen.md)
+
+<!-- needs download -->
+```python
+vx.screen("02:38:00 +07:15:00").plot()
+```
+
+![Score of 2431 stars against their brightness, with the candidates marked](gallery/screen.webp)
+
 ## Temperatures and radii
 
 One star, from its spectrum and infrared brightness:

@@ -200,7 +200,7 @@ def sensitivity(
     return result
 
 
-def _line() -> np.ndarray:
+def unit_slope() -> np.ndarray:
     """The slope of size one: half a unit up in blue light and half a unit down in red."""
     blue, red = (
         wavelength_basis(np.linspace(*window, 101), 2)[:, 1].mean() for window in (BLUE, RED)
@@ -224,7 +224,7 @@ class _Verdict:
 
     def search(self, change: np.ndarray) -> tuple[Search, float, bool]:
         """The search for the best settings, its gain, and whether that gain is stable."""
-        tinted = self.reduced.tinted(_line(), change)
+        tinted = self.reduced.tinted(unit_slope(), change)
         search = Search.build(tinted, self.bases, N_WAVELENGTH_CHOICES, TAU_CHOICES)
         choice = search.best()
         return search, choice.gain, choice.gain > 0 and is_stable(search, choice)
@@ -326,7 +326,9 @@ class _Peak:
         self.reduced, self.frequency = reduced, frequency
         self.time, _, (self.colour, self.variance) = series_of(reduced)
         # A small tint changes the colour of a transit in proportion, almost.
-        full = [series_of(reduced.tinted(_line(), np.full(len(reduced.time), x))) for x in _TINTS]
+        full = [
+            series_of(reduced.tinted(unit_slope(), np.full(len(reduced.time), x))) for x in _TINTS
+        ]
         self.tinted = np.array([colour for _, _, (colour, _) in full])
 
     def series(self, change: np.ndarray) -> Series:

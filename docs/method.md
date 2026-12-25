@@ -55,6 +55,19 @@ from which 95% of them are found.
   that a peak needs is worked out with the change in place. A real change is shared by all transits of a visit, so
   shuffled visits then show higher peaks than those of a quiet star. A fixed height would make the limits too good.
 
+## One score for many stars
+
+[`vx.screen()`](guide/screen.md) has no period to test, so it asks how unusual a star is.
+
+- **One number per transit**: the balance of blue against red light, with the brightness left free. Transits that are 20 times brighter or
+  fainter than usual are left out, because they hold another star or an artefact.
+- **Four signs** speak for a change: too much scatter, agreement within a visit, agreement between visits that follow each other, and
+  a colour that follows the brightness.
+- **Constant stars are the measure.** Shuffling a star's own transits would not be fair, because the instrument makes the colour of
+  every star follow its brightness a little. So the first three signs are compared with those of 5368 constant stars, at the same
+  brightness and colour, and the score says how many of these reach as much. The fourth is a test of its own, for stars
+  whose brightness changes by more than 2%.
+
 ## What causes a change
 
 [`result.explain()`](guide/causes.md) compares causes: temperature, size, dust, spots, hot light and lines.

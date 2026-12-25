@@ -177,7 +177,7 @@ def find_charge_injections(flux: np.ndarray, error: np.ndarray) -> np.ndarray:
     if finite.sum() < 20:
         return hit
     level = 0.1 * max(np.nanpercentile(flux, 50), 0)
-    for start in range(1 - INJECTION_LENGTH, n):
+    for start in _raised(flux, error, level):
         i = np.arange(max(start, 0), min(start + INJECTION_LENGTH, n))
         sides = [j for j in (i[0] - 2, i[0] - 1, i[-1] + 1, i[-1] + 2) if 0 <= j < n]
         if len(sides) < 2 or not (finite[i].all() and finite[sides].all()):
@@ -193,6 +193,19 @@ def find_charge_injections(flux: np.ndarray, error: np.ndarray) -> np.ndarray:
         if flat and quiet and whole:
             hit[i] = True
     return hit
+
+
+def _raised(flux: np.ndarray, error: np.ndarray, level: float) -> np.ndarray:
+    """Where a charge injection may start: windows high above their sides, and all at the ends."""
+    n, k = len(flux), INJECTION_LENGTH
+    start = np.arange(1 - k, n)
+    whole = np.arange(1, n - k)  # with a sample on both sides
+    part = np.arange(1, k + 1) / (k + 1)
+    line = flux[whole - 1, None] * (1 - part) + flux[whole + k, None] * part
+    window = whole[:, None] + np.arange(k)
+    height = np.median(flux[window] - line, axis=1)
+    low = height < 0.999 * np.maximum(8 * np.median(error[window], axis=1), level)
+    return start[~np.isin(start, whole[low])]
 
 
 def find_spikes(flux, error, reference) -> np.ndarray:

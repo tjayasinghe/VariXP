@@ -15,6 +15,7 @@ varixp line 4285195248971297920             # H alpha through time
 varixp parameters "IQ Per"                  # temperature, dust, radius, luminosity
 varixp binary "IQ Per"                      # both stars of an eclipsing binary
 varixp batch stars.txt --out results        # many stars, one table
+varixp screen "IQ Per"                      # which stars around it change colour
 ```
 
 A star is a name, a Gaia DR4 number, `"Gaia DR3 <number>"`, or a position in quotes such as `"03:59:44.7 +48:09:04"`. Files go to the current

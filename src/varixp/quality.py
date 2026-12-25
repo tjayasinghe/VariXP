@@ -120,16 +120,21 @@ def _band_warnings(own: pd.DataFrame, band: str) -> list[str]:
     return out
 
 
+def disturbing(neighbours: list[dict]) -> list[dict]:
+    """Those of the neighbours that are close and bright enough to fake a change of colour."""
+    return [
+        n
+        for n in neighbours
+        if any(n["separation"] <= r and n["flux_ratio"] >= share for r, share in DISTURBING)
+    ]
+
+
 def neighbour_warning(neighbours: list[dict]) -> str | None:
     """Warn of another star so close and bright that it could fake a change of colour.
 
     ``neighbours`` is what :func:`varixp.io.fetch_neighbours` returns.
     """
-    close = [
-        n
-        for n in neighbours
-        if any(n["separation"] <= r and n["flux_ratio"] >= share for r, share in DISTURBING)
-    ]
+    close = disturbing(neighbours)
     if not close:
         return None
     worst = max(close, key=lambda n: n["flux_ratio"])

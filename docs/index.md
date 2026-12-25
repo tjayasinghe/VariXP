@@ -101,6 +101,7 @@ guide/lines
 guide/parameters
 guide/binaries
 guide/batch
+guide/screen
 guide/output
 guide/command-line
 ```

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -18,6 +19,7 @@ EXAMPLES = """examples:
   varixp sensitivity 288832256435328         how large a change would have been found
   varixp explain 2020938380858128896         what may cause the change
   varixp batch stars.txt --parameters        many stars, one table
+  varixp screen "IQ Per"                     which stars around it change colour
 
 A star is a name, a Gaia DR4 number, "Gaia DR3 <number>" or a position in quotes,
 such as "03:59:44.7 +48:09:04"."""
@@ -160,6 +162,35 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--refresh", action="store_true", help="do finished stars again")
     batch.add_argument("--from", dest="origin", default="auto", metavar="SOURCE")
     batch.add_argument("--ignore-dpac-masks", action="store_true")
+
+    screen = command(
+        "screen", "find stars that change colour, without a period: a patch of sky, a file, a list"
+    )
+    screen.add_argument(
+        "where",
+        nargs="+",
+        help="a name, Gaia number or position: the stars around it, 130 MB to download. Or a file "
+        "of epoch spectra with many stars, or a text file or table that lists stars",
+    )
+    screen.add_argument(
+        "--radius", type=_positive, metavar="DEG", help="all stars within this distance instead"
+    )
+    screen.add_argument(
+        "--limit",
+        type=_positive,
+        default=3.0,
+        metavar="SCORE",
+        help="score of a candidate, 3 for 1 in 1000 constant stars (default: 3)",
+    )
+    screen.add_argument("--no-check", action="store_true", help="do not ask the Gaia Archive")
+    screen.add_argument("--workers", type=int, default=4, help="processes (default: 4)")
+    screen.add_argument(
+        "--most", type=_positive, default=1.0, metavar="GB", help="largest download (default: 1)"
+    )
+    screen.add_argument("--refresh", action="store_true", help="do finished blocks again")
+    screen.add_argument("--from", dest="origin", default="auto", metavar="SOURCE")
+    screen.add_argument("--out", type=Path, default=Path("."), help="output folder (default: here)")
+    screen.add_argument("--format", choices=("png", "pdf", "svg"), default="png", help="of figures")
 
     calibration = command("calibration", "show, set or download ESA's calibration file")
     calibration.add_argument("--set", dest="path", type=Path, help="use this copy from now on")
@@ -439,6 +470,31 @@ def _batch(args) -> None:
     print(f"Table:   {args.out / 'summary.csv'}")
 
 
+def _screen(args) -> None:
+    import varixp as vx
+
+    where = " ".join(args.where)
+    found = vx.screen(
+        where,
+        radius=args.radius,
+        limit=args.limit,
+        check=not args.no_check,
+        workers=args.workers,
+        source=args.origin,
+        most=args.most,
+        refresh=args.refresh,
+    )
+    best = found.candidates.head(SHOWN)
+    print(f"{found}\n")
+    if len(best):
+        shown = ["source_id", "g_mag", "score", "signs", "class"]
+        print(f"{best[shown].to_string(index=False)}\n")
+    file = Path(where)
+    name = file.stem if file.is_file() else re.sub(r"[^\w.+-]+", "_", where).strip("_")
+    stem = args.out / f"screen_{name}"
+    print(f"Table:   {found.save(f'{stem}.csv')}\nFigure:  {_save(found, args, stem)}")
+
+
 def _load(args):
     import varixp as vx
 
@@ -483,6 +539,7 @@ def _check(parser, args) -> None:
 
 LISTS = (".txt", ".csv", ".ecsv", ".tsv", ".dat", ".lst")  # suffixes of files, not of stars
 SAME_PERIOD = 2e-3  # relative difference
+SHOWN = 20  # best stars of a screen that are printed
 CONVINCING = 0.01  # largest false-alarm probability of a period worth following up
 COMMANDS = {
     "batch": _batch,
@@ -496,6 +553,7 @@ COMMANDS = {
     "parameters": _parameters,
     "period": _period,
     "report": _report,
+    "screen": _screen,
     "sensitivity": _sensitivity,
 }
 

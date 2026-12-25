@@ -13,6 +13,7 @@ The first public version.
 - Strength of a spectral line through time.
 - Temperature, extinction, radius and luminosity of a star, also through its cycle, and of both stars of an eclipsing binary.
 - Many stars at once, with one summary table.
+- `vx.screen()`: which of thousands of stars change colour, with one calibrated score for each and without a period.
 - Dashboards, films, an HTML report that opens offline, and tables in ECSV, CSV, FITS, VOTable or Parquet.
 - A sample star, so that `varixp demo` works without any download.
 - A first catalogue of 141 eclipsing binaries.

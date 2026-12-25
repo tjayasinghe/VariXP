@@ -2,6 +2,7 @@
 
 import io
 import os
+import re
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,7 +11,9 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
+from astropy import units as u
 from astropy.table import Table
+from astropy_healpix import HEALPix
 from servers import busy_server, file_server
 
 from varixp import io as vio
@@ -353,7 +356,7 @@ def test_neighbours_are_compared_with_the_star_itself(monkeypatch):
     around = pd.DataFrame(
         {
             "source_id": [STAR + 3, STAR, STAR + 1, STAR + 2],
-            "phot_g_mean_flux": [500.0, 1000.0, np.nan, 20.0],
+            "phot_g_mean_mag": [12.5, 10.0, np.nan, 14.0],
             "separation": [2.4, 0.0, 0.3, 0.7],
         }
     )
@@ -365,8 +368,8 @@ def test_neighbours_are_compared_with_the_star_itself(monkeypatch):
     monkeypatch.setattr(archive, "tap", tap)
     near = vio.fetch_neighbours(STAR)
     assert near == [
-        {"source_id": STAR + 2, "separation": 0.7, "flux_ratio": 0.02},
-        {"source_id": STAR + 3, "separation": 2.4, "flux_ratio": 0.5},
+        {"source_id": STAR + 2, "separation": 0.7, "flux_ratio": pytest.approx(10**-1.6)},
+        {"source_id": STAR + 3, "separation": 2.4, "flux_ratio": pytest.approx(0.1)},
     ]
     assert "POINT(1.0, -2.5e-05)" in asked[1] and "< 5.0 / 3600.0" in asked[1]
     assert vio.fetch_neighbours(STAR) == near and len(asked) == 2  # from the cache
@@ -374,7 +377,67 @@ def test_neighbours_are_compared_with_the_star_itself(monkeypatch):
     assert vio.fetch_neighbours(STAR, refresh=True) == []
 
 
+def test_many_stars_are_looked_up_with_few_questions(monkeypatch):
+    """The Archive answers ranges of source_id. Distances are worked out here."""
+    pixels = HEALPix(nside=4096, order="nested")
+    places = {0: (10.0, 60.0), 1: (10.0, 60.0 + 1.2 / 3600), 2: (200.0, -30.0), 3: (10.01, 60.0)}
+    sky = pd.DataFrame(
+        [
+            {
+                "source_id": (int(pixels.lonlat_to_healpix(ra * u.deg, dec * u.deg)) << 35) + k,
+                "ra": ra,
+                "dec": dec,
+                "phot_g_mean_mag": {0: 12.0, 1: 14.5, 2: 13.0, 3: 9.0}[k],
+            }
+            for k, (ra, dec) in places.items()
+        ]
+    )
+    ids, asked = sky["source_id"].tolist(), []
+
+    def tap(query):
+        asked.append(query)
+        if "vari_classifier_result" in query:
+            names = ["source_id", *(f"classifier_best_class_{x}" for x in ("name", "prob"))]
+            return pd.DataFrame([[ids[0], "RR", 0.4], [ids[0], "ECL", 0.6]], columns=names)
+        if " IN (" in query:
+            return sky[[str(i) in query for i in ids]].reset_index(drop=True)
+        ranges = [map(int, r) for r in re.findall(r"BETWEEN (\d+) AND (\d+)", query)]
+        ranges = [tuple(r) for r in ranges]
+        return sky[[any(a <= i <= b for a, b in ranges) for i in ids]].reset_index(drop=True)
+
+    monkeypatch.setattr(archive, "tap", tap)
+    known = archive.look_up([ids[0], ids[2], 77])
+    assert known.index.tolist() == [ids[0], ids[2]] and known["class"].tolist() == ["ECL", ""]
+    assert known["g_mag"].tolist() == [12.0, 13.0]
+    ((near,), nothing) = known["neighbours"]
+    assert nothing == [] and near["source_id"] == ids[1] and len(asked) == 3
+    assert near["separation"] == pytest.approx(1.2, abs=1e-3)
+    assert near["flux_ratio"] == pytest.approx(0.1)
+    assert archive.look_up([]).empty and len(asked) == 3
+
+
 # ------------------------------------------------------------------------------------ bulk
+
+
+def test_blocks_around_a_place(monkeypatch):
+    """A star can continue in the next block, so both blocks say so."""
+    first = 5 << 35
+    index = [
+        {"url": "a", "group": 0, "min": first, "max": first + 9},
+        {"url": "a", "group": 1, "min": first + 9, "max": (7 << 35) + 1},
+        {"url": "b", "group": 0, "min": (7 << 35) + 2, "max": (8 << 35) + 5},
+    ]
+    monkeypatch.setattr(bulk, "_files", lambda product, refresh: ["data/region=000/x.parquet"])
+    monkeypatch.setattr(bulk, "_region_index", lambda *args: (index[::-1], False))
+    found = bulk.blocks_with(bulk.SPECTRA, [5])
+    assert [(b["url"], b["group"], b["split"]) for b in found] == [
+        ("a", 0, [first + 9]),
+        ("a", 1, [first + 9]),
+    ]
+    assert [b["split"] for b in bulk.blocks_with(bulk.SPECTRA, [8])] == [[]]
+    assert len(bulk.blocks_with(bulk.SPECTRA, np.arange(4, 10))) == 3
+    assert bulk.blocks_with(bulk.SPECTRA, [9]) == []
+    assert bulk.blocks_with(bulk.SPECTRA, [1 << 24]) == []  # another part of the sky
 
 
 def test_regions():

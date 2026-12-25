@@ -26,6 +26,9 @@ number.
 - **A limit from `star.sensitivity()`** is about smooth changes of colour with the pattern that you chose, not about brightness,
   lines or single events. It holds for 95% of random phases, so one unlucky phase may still hide a larger change.
   [More](guide/sensitivity.md#what-it-does-not-say)
+- **The score of `vx.screen()`** says how rare a star is among constant stars, not how large its change is. Most high scores come from
+  close neighbours. VariXP marks those that Gaia lists, and stars whose spectra are too bright. In some patches of sky there are more false alarms than in others.
+  [More](guide/screen.md#what-it-does-not-see)
 - **The cause of a change**: `result.explain()` only compares the causes on its list, and dust, spots and hot light must do it
   alone. It was tested mostly with changes made from the same models that it uses, so those tests cannot show errors of the models.
   Only pulsating stars tested it on real changes of known cause. [More](guide/causes.md#what-it-does-not-say)

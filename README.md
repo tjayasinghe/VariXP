@@ -152,6 +152,7 @@ The strength of Hα, or any other line, in every transit.
 
 See them all in the [gallery](https://tjayasinghe.github.io/VariXP/gallery.html). There is more: [periods](https://tjayasinghe.github.io/VariXP/guide/stars.html) in brightness and in colour,
 [hundreds of stars at once](https://tjayasinghe.github.io/VariXP/guide/batch.html),
+[a search of thousands](https://tjayasinghe.github.io/VariXP/guide/screen.html) for those that change colour,
 [films, reports and tables](https://tjayasinghe.github.io/VariXP/guide/output.html) in the formats astronomers use, and a
 [command line](https://tjayasinghe.github.io/VariXP/guide/command-line.html) for all of it.
 
@@ -170,6 +171,7 @@ If several fit equally well, it says so.
 | 60 random stars, 240 tries | 2 false detections, as expected at a threshold of 1% |
 | The same stars with a 1% change of colour added | found in 83% of tries for bright stars, 30% for faint ones, with the right size |
 | 702 more changes, each at the limit that VariXP gave for its star | 96% found, where 95% were promised |
+| 5368 constant stars, scored by `vx.screen()` | 0.09% reached the score that 0.1% should reach |
 | 420 changes of known cause, added to the same stars | 116 were given a single cause, all of them right. For most others VariXP said that it cannot tell |
 | ESA's own mean spectra of 97 stars | the shape agrees within 0.9% for the median star |
 | A Cepheid in Gaia's own photometry | the change in G agrees within 0.2% |

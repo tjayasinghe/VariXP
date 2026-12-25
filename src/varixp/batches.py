@@ -20,6 +20,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, suppress
+from importlib import import_module
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
@@ -566,15 +567,19 @@ def _analyse_all(jobs: list[dict], workers: int) -> Iterator[tuple[int, dict]]:
 
 
 class _Process:
-    """Another Python that analyses stars. It starts with the first one."""
+    """Another Python that analyses stars. It starts with the first one.
+
+    ``task`` names the function that turns a job into an answer, as ``module:function``.
+    """
 
     # sys.path is passed on, so that both use the same copy of VariXP.
     COMMAND = (
         "import json, sys; sys.path[:] = json.loads(sys.argv[1]); "
-        "from varixp.batches import _serve; _serve()"
+        "from varixp.batches import _serve; _serve(sys.argv[2])"
     )
 
-    def __init__(self):
+    def __init__(self, task: str = "varixp.batches:_analyse"):
+        self.task = task
         self.process: subprocess.Popen | None = None
         self.stopped = False
 
@@ -585,7 +590,7 @@ class _Process:
         else:
             group = {"process_group": 0}
         return subprocess.Popen(
-            [sys.executable, "-c", self.COMMAND, json.dumps([str(p) for p in sys.path])],
+            [sys.executable, "-c", self.COMMAND, json.dumps([str(p) for p in sys.path]), self.task],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env={**os.environ, **ONE_THREAD, "MPLBACKEND": "Agg"},
@@ -619,15 +624,17 @@ class _Process:
             self.process.wait()
 
 
-def _serve() -> None:
+def _serve(task: str = "varixp.batches:_analyse") -> None:
     """The other end of :class:`_Process`: one job per line comes in, one row per line goes out."""
     from . import export, source  # noqa: F401  (slow, and not part of the first star's time)
 
+    module, name = task.split(":")
+    function = getattr(import_module(module), name)
     replies = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)  # what a library prints goes to stderr and does not mix with the rows
     with suppress(OSError):  # the parent is gone
         for line in sys.stdin:
-            print(json.dumps(_analyse(json.loads(line))), file=replies, flush=True)
+            print(json.dumps(function(json.loads(line))), file=replies, flush=True)
 
 
 # ---------------------------------------------------------------------------------------- one star

@@ -42,7 +42,7 @@ def unknown(quiet):
 
 def with_light(spectra, steady, change):
     """The change is added to the samples as measured, without any of the module's own steps."""
-    line = module._line()
+    line = module.unit_slope()
     return [
         replace(
             s,
@@ -60,7 +60,7 @@ def with_light(spectra, steady, change):
 def test_size_is_the_gain_of_blue_light_on_red():
     assert [module.BLUE, module.RED] == DEFAULT_WINDOWS
     blue, red = (
-        (wavelength_basis(np.linspace(*window, 200), 2) @ module._line()).mean()
+        (wavelength_basis(np.linspace(*window, 200), 2) @ module.unit_slope()).mean()
         for window in (module.BLUE, module.RED)
     )
     assert blue == pytest.approx(0.5, abs=1e-3) and red == pytest.approx(-0.5, abs=1e-3)
@@ -73,7 +73,7 @@ def test_shortcut_equals_a_change_of_the_measured_samples(quiet):
     def change(time):
         return 0.04 * np.cos(2 * np.pi * np.asarray(time) / PERIOD)
 
-    quick = reduced.tinted(module._line(), change(reduced.time))
+    quick = reduced.tinted(module.unit_slope(), change(reduced.time))
     slow = reduce_transits(with_light(spectra, steady, change), steady, [2, 3, 5])
     np.testing.assert_array_equal(quick.transit_id, slow.transit_id)
     for k in (2, 3, 5):

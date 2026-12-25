@@ -14,6 +14,9 @@ from html import unescape
 import numpy as np
 import pandas as pd
 import requests
+from astropy import units as u
+from astropy.coordinates import SkyCoord
+from astropy_healpix import HEALPix
 
 from . import bulk, cache, local, schema
 from .schema import ArchiveError, NoConnection, source_number
@@ -318,7 +321,7 @@ def fetch_source(source_id: int, refresh: bool = False) -> dict:
 
 
 NEARBY = 5.0  # arcsec
-_NEARBY = """SELECT source_id, phot_g_mean_flux,
+_NEARBY = """SELECT source_id, phot_g_mean_mag,
 DISTANCE(POINT({ra!r}, {dec!r}), POINT(ra, dec)) * 3600 AS separation FROM gaiadr4.gaia_source
 WHERE DISTANCE(POINT({ra!r}, {dec!r}), POINT(ra, dec)) < {radius} / 3600.0"""
 
@@ -327,26 +330,90 @@ def fetch_neighbours(source_id: int, refresh: bool = False) -> list[dict]:
     """Other stars of ``gaiadr4.gaia_source`` within 5 arcsec, the nearest first.
 
     Each has a ``source_id``, a ``separation`` in arcsec and a ``flux_ratio``: its G flux divided
-    by that of the star itself. Stars without a G flux are left out.
+    by that of the star itself. Stars without a G magnitude are left out.
     """
     source_id = source_number(source_id)
 
     def download() -> list[dict]:
         star = fetch_source(source_id)
         found = tap(_NEARBY.format(ra=star["ra"], dec=star["dec"], radius=NEARBY))
-        found = found.dropna(subset="phot_g_mean_flux").sort_values("separation")
+        found = found.dropna(subset="phot_g_mean_mag").sort_values("separation")
         itself = found["source_id"] == source_id
         if not itself.any():
             return []
-        flux = float(found["phot_g_mean_flux"][itself].iloc[0])
-        near = found[~itself]
-        rows = zip(near["source_id"], near["separation"], near["phot_g_mean_flux"], strict=True)
+        own, near = float(found["phot_g_mean_mag"][itself].iloc[0]), found[~itself]
+        rows = zip(near["source_id"], near["separation"], near["phot_g_mean_mag"], strict=True)
         return [
-            {"source_id": int(i), "separation": float(s), "flux_ratio": float(f) / flux}
-            for i, s, f in rows
+            {"source_id": int(i), "separation": float(s), "flux_ratio": 10 ** (0.4 * (own - g))}
+            for i, s, g in rows
         ]
 
-    return _cached_json(f"{source_id}_neighbours.json", download, refresh)
+    # Not "_neighbours.json", which lacks close stars that have a magnitude but no flux.
+    return _cached_json(f"{source_id}_close_stars.json", download, refresh)
+
+
+CLOSE = 3.0  # arcsec, the reach of the search around many stars
+STARS_PER_QUERY, CELLS_PER_QUERY = 500, 130
+_CELLS = HEALPix(nside=4096, order="nested")  # the first bits of a source_id
+_FACTS = "SELECT source_id, ra, dec, phot_g_mean_mag FROM gaiadr4.gaia_source WHERE "
+_CLASSES = """SELECT source_id, classifier_best_class_name, classifier_best_class_prob
+FROM gaiadr4.vari_classifier_result WHERE source_id IN ({})"""
+
+
+def look_up(source_ids) -> pd.DataFrame:
+    """What the catalogue says about many stars, with a few questions in all.
+
+    The table has the index ``source_id`` and the columns ``ra`` and ``dec`` (deg), ``g_mag``,
+    ``class`` (the most probable in ``vari_classifier_result``, or an empty text) and
+    ``neighbours``, a list of the stars within 3 arcsec as :func:`fetch_neighbours` gives it. Stars
+    that are not in the catalogue are left out. Nothing is cached.
+    """
+    ids = [source_number(s) for s in source_ids]
+    if not ids:
+        return pd.DataFrame(columns=["ra", "dec", "g_mag", "class", "neighbours"])
+
+    def ask(query: str, values: list, n: int, between: str = ",") -> pd.DataFrame:
+        parts = [values[k : k + n] for k in range(0, len(values), n)]
+        return pd.concat(
+            [tap(query.format(between.join(map(str, part)))) for part in parts], ignore_index=True
+        )
+
+    stars = ask(_FACTS + "source_id IN ({})", ids, STARS_PER_QUERY)
+    classes = ask(_CLASSES, ids, STARS_PER_QUERY).dropna(subset="classifier_best_class_name")
+    classes = classes.sort_values("classifier_best_class_prob", na_position="first")
+    best = classes.groupby("source_id")["classifier_best_class_name"].last()
+
+    # A search around every position takes the Archive minutes. Ranges of source_id are quick.
+    turn, reach = np.arange(0, 2 * np.pi, np.pi / 6), np.radians(CLOSE / 3600)
+    ra, dec = (np.radians(stars[name].to_numpy(float))[:, None] for name in ("ra", "dec"))
+    ring = ra + reach * np.cos(turn) / np.cos(dec), dec + reach * np.sin(turn)
+    cells = sorted(set(_CELLS.lonlat_to_healpix(*(x * u.rad for x in ring)).ravel().tolist()))
+    ranges = [f"source_id BETWEEN {c << 35} AND {(c + 1 << 35) - 1}" for c in cells]
+    others = ask(_FACTS + "{}", ranges, CELLS_PER_QUERY, " OR ")
+    others = others.dropna(subset="phot_g_mean_mag").reset_index(drop=True)
+
+    near: dict[int, list[dict]] = {star: [] for star in stars["source_id"].tolist()}
+    here, there = (
+        SkyCoord(d["ra"].to_numpy(float), d["dec"].to_numpy(float), unit="deg")
+        for d in (stars, others)
+    )
+    i, j, separation, _ = there.search_around_sky(here, CLOSE * u.arcsec)
+    g, g_other = (d["phot_g_mean_mag"].to_numpy(float) for d in (stars, others))
+    ratio = 10 ** (0.4 * (g[i] - g_other[j]))
+    for k in np.argsort(separation):
+        star, other = int(stars["source_id"][i[k]]), int(others["source_id"][j[k]])
+        if star != other and np.isfinite(ratio[k]):
+            near[star].append(
+                {
+                    "source_id": other,
+                    "separation": float(separation[k].arcsec),
+                    "flux_ratio": float(ratio[k]),
+                }
+            )
+    stars["class"] = stars["source_id"].map(best).fillna("")
+    stars["neighbours"] = [near[star] for star in stars["source_id"].tolist()]
+    stars["g_mag"] = g
+    return stars.set_index("source_id")[["ra", "dec", "g_mag", "class", "neighbours"]]
 
 
 # In steps, because the Archive gives up on one query that joins all of it.
