@@ -29,7 +29,7 @@ jobs:
   tests:
     name: Python ${{ matrix.python }}, ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60  # the Intel Mac is about three times slower than the others
     strategy:
       fail-fast: false
       matrix:
