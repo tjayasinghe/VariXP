@@ -18,6 +18,7 @@ GALLERY = Path(__file__).resolve().parents[1] / "docs" / "gallery"
 WIDTH = 1600  # pixels, twice what a page shows
 RR_LYRAE, CEPHEID, SYMBIOTIC = 6275814115655025024, 2020938380858128896, 4285195248971297920
 BRIGHT_BINARY, IQ_PERSEI = 544743587681792, 246797724301643904
+CETUS = "02:38:00 +07:15:00"  # the block of ESA's bulk files here holds 2450 stars
 
 
 def draw(result, name):
@@ -49,12 +50,20 @@ def pulsation_parameters():
     draw(star.fit(pattern).parameters(), "pulsation_parameters")
 
 
+def sensitivity():
+    draw(vx.sample("quiet star").sensitivity(), "sensitivity")
+
+
 def bright_binary():
     draw(vx.load(BRIGHT_BINARY).fit().dashboard(), "bright_binary")
 
 
 def cepheid():
     draw(vx.load(CEPHEID).fit().dashboard(), "cepheid")
+
+
+def causes():
+    draw(vx.load(CEPHEID).fit().explain(), "causes")
 
 
 def quiet_star():
@@ -85,18 +94,25 @@ def periodogram():
     draw(vx.sample().periodogram(), "periodogram")
 
 
+def screen():
+    draw(vx.screen(CETUS), "screen")
+
+
 ALL = (
     eclipsing_binary,
     rr_lyrae,
     pulsation_parameters,
     bright_binary,
     cepheid,
+    causes,
     quiet_star,
+    sensitivity,
     parameters,
     outburst,
     line,
     two_stars,
     periodogram,
+    screen,
 )
 
 if __name__ == "__main__":

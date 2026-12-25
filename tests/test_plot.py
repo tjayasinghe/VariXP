@@ -22,7 +22,9 @@ from PIL import Image
 import varixp as vx
 from varixp import plot
 from varixp.core import LightCurve, Periodogram, QualityReport, Spectrum, TimeBasis, visit_labels
+from varixp.model import Smooth
 from varixp.plot import style as st
+from varixp.products import Sensitivity
 from varixp.simulate import make_fit
 
 WINDOWS = [(400, 500), (750, 900)]
@@ -394,6 +396,48 @@ def test_periodogram_marks_best_period():
     check_text(fig)
     assert "P = 0.12025 d" in words(fig)
     assert "3 × 10⁻¹¹" in words(fig)
+
+
+def sensitivities():
+    rng = np.random.default_rng(4)
+    size, period = 0.012 * np.exp(0.3 * rng.standard_normal(2000)), 10 ** rng.uniform(-1, 3.2, 2000)
+    given = {"source_id": 5, "level": 0.95, "p_value": 0.3, "changes": False}
+    note = "Gaia saw this star in 7 visits only, so VariXP never calls a change supported."
+    pattern = Smooth()
+    some = np.where(rng.random(100) < 0.2, np.inf, size[:100])
+    return {
+        "any period": Sensitivity(smallest=size, period=period, **given),
+        "faint": Sensitivity(smallest=np.minimum(40 * size, 1), period=period, **given),
+        "missed periods": Sensitivity(
+            smallest=np.where(period > 300, np.inf, size), period=period, **given
+        ),
+        "pattern": Sensitivity(smallest=size[:100], timebasis=pattern, **given),
+        "no limit": Sensitivity(smallest=some, timebasis=pattern, **given),
+        "nothing": Sensitivity(
+            smallest=np.full(100, np.inf), timebasis=pattern, warnings=[note], **given
+        ),
+        "changes": Sensitivity(
+            smallest=size[:100], timebasis=pattern, warnings=[note], **{**given, "changes": True}
+        ),
+    }
+
+
+@pytest.mark.parametrize("width", ["single", "double"])
+@pytest.mark.parametrize("name", sensitivities())
+def test_sensitivity(name, width):
+    result = sensitivities()[name]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fig = plot.plot_sensitivity(result, width=width)
+        check_text(fig)
+    said = words(fig)
+    if name == "pattern":
+        assert f"above {100 * result.limit:.2g}% would have been found" in said
+    if name in ("no limit", "nothing"):
+        assert "No size of change is found in 95% of cases" in said
+    if name == "changes":
+        assert "seems to change" in said and (width == "single" or "7 visits" in said)
+    plot.plot_sensitivity(result, ax=plt.subplots()[1])
 
 
 def test_aliases_are_explained_and_keep_clear_of_the_best_frequency():

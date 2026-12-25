@@ -20,9 +20,21 @@ number.
   gets into the spectrum. That can look like a change of colour, even one that passes the test. VariXP looks for neighbours in
   Gaia's catalogue and warns about those within 1 arcsecond that have at least 1% of the star's light, within 2 with at least
   5%, or within 3 if they are brighter than the star. Distrust a period near 63 days or one year above all. VariXP does not
-  correct the spectra, and it cannot know about a neighbour that Gaia does not list. [Tests](validation.md#close-neighbours)
+  correct the spectra. [Tests](validation.md#close-neighbours)
+- **Neighbours that Gaia does not list**: VariXP also warns if the spectra hold over 5% more light than the star has in Gaia's catalogue,
+  and more than its own changes could add. Fainter ones stay unnoticed, and a star that changes a lot hides more. This check needs
+  the catalogue, so it does not run offline.
 - **Lines and bands**: the colour model is smooth in wavelength, so it cannot follow them. Use
   [local spectra](guide/spectra.md#when-lines-or-bands-change).
+- **A limit from `star.sensitivity()`** is about smooth changes of colour with the pattern that you chose, not about brightness,
+  lines or single events. It holds for 95% of random phases, so one unlucky phase may still hide a larger change.
+  [More](guide/sensitivity.md#what-it-does-not-say)
+- **The score of `vx.screen()`** says how rare a star is among constant stars, not how large its change is. Most high scores come from
+  close neighbours. VariXP marks those that Gaia lists, and stars whose spectra are too bright. In some patches of sky there are more false alarms than in others.
+  [More](guide/screen.md#what-it-does-not-see)
+- **The cause of a change**: `result.explain()` only compares the causes on its list, and dust, spots and hot light must do it
+  alone. It was tested mostly with changes made from the same models that it uses, so those tests cannot show errors of the models.
+  Only pulsating stars tested it on real changes of known cause. [More](guide/causes.md#what-it-does-not-say)
 - **Total depth** of a change that is equal at all wavelengths relies on the brightness scale. It is tied to G
   photometry when that is available, and the result says so when it is not.
 - **Slow trends** (`Smooth`): shuffled visits cannot imitate slow calibration drift. Be careful. The curve can also
@@ -38,7 +50,7 @@ number.
   allow two very different answers, and VariXP then warns. One of 65 Cepheids, behind about 9 mag of dust, comes out
   at 30,000 K and far too small.
 - **The dust map helps samples more than single stars.** It removes most of the common offset in temperature. But the
-  typical error for a star in a binary falls only from 3.2 to 2.7% (2.4% with published dust), because the map is wrong by
+  typical error for a star in a binary falls only from 3.4 to 2.7% (2.4% with published dust), because the map is wrong by
   different amounts in different places.
 - **Without a good parallax** the dust comes from an average over all possible distances. In 109 stars this moved the temperature by
   −0.8% ± 1.1% against a fit that knew the distance. There is then no radius and no luminosity.
@@ -67,8 +79,8 @@ number.
 - **Fits run hot without the dust map.** VariXP then finds about 0.05 mag more dust than published for the test
   binaries, and both stars come out about 2% too hot.
 - **Error bars** include 3.6% for both temperatures at once, 2.5% for both radii at once and 1.3% for the ratio of the
-  radii, which the fit cannot know. With these, 70% of the published temperatures and 64% of the radii agree within one
-  error, but only 93% and 89% within two, so large misses are more common than usual.
+  radii, which the fit cannot know. With these, 69% of the published temperatures and 65% of the radii agree within one
+  error, but only 92% and 87% within two, so large misses are more common than usual.
 - **Only one deep eclipse**: when VariXP warns that it sees only one, do not trust the temperature of the second star.
   In two of six such binaries it was 40 to 60% too low.
 - **Half the true period**: Gaia lists it for 7 of 57 known binaries, whose two eclipses look alike. VariXP warns when

@@ -94,11 +94,14 @@ gallery
 
 guide/stars
 guide/change
+guide/sensitivity
+guide/causes
 guide/spectra
 guide/lines
 guide/parameters
 guide/binaries
 guide/batch
+guide/screen
 guide/output
 guide/command-line
 ```

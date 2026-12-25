@@ -11,6 +11,7 @@ Start
 .. autofunction:: varixp.load
 .. autofunction:: varixp.sample
 .. autofunction:: varixp.batch
+.. autofunction:: varixp.screen
 .. autofunction:: varixp.save
 
 A star
@@ -37,6 +38,8 @@ The fit itself
 
 .. autofunction:: varixp.model.fit_ratio
 .. autofunction:: varixp.products.line_curve
+.. autofunction:: varixp.products.sensitivity
+.. autofunction:: varixp.sed.explain_change
 
 Results
 -------
@@ -47,11 +50,15 @@ Every result has ``plot()``, ``save(path)``, ``to_table()`` and ``to_pandas()``.
 .. autoclass:: varixp.core.Spectrum
 .. autoclass:: varixp.core.Periodogram
 .. autoclass:: varixp.core.Verdict
+.. autoclass:: varixp.products.Sensitivity
 .. autoclass:: varixp.core.QualityReport
 .. autoclass:: varixp.products.LineCurve
 .. autoclass:: varixp.sed.StarParameters
 .. autoclass:: varixp.sed.CycleParameters
 .. autoclass:: varixp.sed.BinaryParameters
+.. autoclass:: varixp.sed.Explanation
+.. autoclass:: varixp.sed.Cause
+.. autoclass:: varixp.Screen
 
 Figures
 -------
@@ -72,6 +79,7 @@ Files and downloads
 .. autofunction:: varixp.io.read_epochs
 .. autofunction:: varixp.io.fetch_photometry
 .. autofunction:: varixp.io.fetch_mean_spectrum
+.. autofunction:: varixp.io.archive.look_up
 .. autofunction:: varixp.io.cache_dir
 
 Simulated data

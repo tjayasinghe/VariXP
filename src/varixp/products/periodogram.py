@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 import numpy as np
 
 from ..core import BandSpectrum, Periodogram, SteadySpectrum, visit_labels
-from ..model.reduction import reduce_transits
+from ..model.reduction import Reduced, reduce_transits
 from ..model.timebases import Periodic
 
 MAXIMUM_FREQUENCY = 12.0  # 1/day, default upper end
 OVERSAMPLING = 5  # grid points per 1/baseline
 N_SHUFFLES = 40
+THREADS = min(4, os.cpu_count() or 1)  # more are no faster
 SPIN_FREQUENCY = 3.9974  # 1/day, one turn of the satellite in 6.004 h
 PRECESSION_DAYS = 62.97
 BRIGHTNESS_FLOOR = 0.005  # repeatability of a quiet star, in ln flux
@@ -25,11 +28,15 @@ CLEARLY_BETTER = 12.0  # in log likelihood, before a period counts as too coarse
 
 
 def _series(spectra: list[BandSpectrum], steady: SteadySpectrum):
-    """Time, and ``(value, variance)`` of ln brightness and of colour slope, for each transit.
+    """Time, and ``(value, variance)`` of ln brightness and of colour slope, for each transit."""
+    return series_of(reduce_transits(spectra, steady, [2]))
+
+
+def series_of(r: Reduced):
+    """As :func:`_series`, for transits reduced with two wavelength terms.
 
     Brightness is taken at the wavelength where its error is independent of the slope.
     """
-    r = reduce_transits(spectra, steady, [2])
     covariance = np.linalg.inv(r.P[2])
     level, slope = np.einsum("nij,nj->ni", covariance, r.b[2]).T
     pivot = -np.median(covariance[:, 0, 1] / covariance[:, 1, 1])
@@ -49,7 +56,7 @@ def brightness(spectra: list[BandSpectrum], steady: SteadySpectrum):
     return time, flux, variance * flux**2
 
 
-class _Series:
+class Series:
     """Weighted data for the least-squares periodogram with a free mean."""
 
     def __init__(self, value: np.ndarray, variance: np.ndarray):
@@ -59,7 +66,7 @@ class _Series:
         self.chi2 = self.scale * (self.weight @ self.value**2)
 
 
-def _scan(time: np.ndarray, frequency: np.ndarray, series: list[_Series]) -> np.ndarray:
+def scan(time: np.ndarray, frequency: np.ndarray, series: list[Series]) -> np.ndarray:
     """Drop in chi-squared from adding a sine wave: ``(n_series, n_frequency)``, regular grid."""
     weight = np.array([s.weight for s in series], np.float32).T
     both = np.hstack([weight, weight * np.array([s.value for s in series], np.float32).T])
@@ -93,41 +100,110 @@ def _window(time: np.ndarray, frequency: np.ndarray) -> np.ndarray:
     return out**2
 
 
-def _refine(time, frequency: float, step: float, series: list[_Series], lowest: float) -> float:
+def search_grid(time, minimum_frequency=None, maximum_frequency=None) -> np.ndarray:
+    """Every frequency (1/day) to try, five per resolution element."""
+    baseline = np.ptp(time)
+    lo = 1 / baseline if minimum_frequency is None else float(minimum_frequency)
+    hi = MAXIMUM_FREQUENCY if maximum_frequency is None else float(maximum_frequency)
+    if not 0 < lo < hi:
+        raise ValueError("frequencies must satisfy 0 < minimum < maximum")
+    step = 1 / (OVERSAMPLING * baseline)
+    return np.arange(lo, hi + step, step)
+
+
+def _refine(time, frequency: float, step: float, series: list[Series], lowest: float) -> float:
     fine = frequency + step * np.linspace(-1, 1, 81)
     fine = fine[fine >= lowest]
-    return float(fine[_scan(time, fine, series).sum(axis=0).argmax()])
+    return float(fine[scan(time, fine, series).sum(axis=0).argmax()])
 
 
-def _shuffle_visits(time: np.ndarray, visit: np.ndarray, rng) -> np.ndarray:
-    """Exchange the dates of whole visits, keeping the hours between transits of a visit."""
-    start = np.array([time[visit == v].min() for v in range(visit.max() + 1)])
-    return rng.permutation(start)[visit] + time - start[visit]
+class Shuffled:
+    """The highest peaks after exchanging the dates of whole visits, hours between transits kept.
+
+    A wave at a transit is its value at the start of the visit times its value at the delay since
+    then. The sums over each visit are therefore made once and serve every shuffle.
+    """
+
+    def __init__(self, time: np.ndarray, frequency: np.ndarray):
+        visit = visit_labels(time)
+        self.n_visits = int(visit.max()) + 1
+        self.order = np.argsort(visit, kind="stable")
+        self.first = np.flatnonzero(np.diff(visit[self.order], prepend=-1))
+        self.start = np.array([time[visit == v].min() for v in range(self.n_visits)])
+        self.delay = (time - self.start[visit])[self.order]
+        self.frequency = frequency
+        rng = np.random.default_rng(0)
+        self.shuffles = [rng.permutation(self.n_visits) for _ in range(N_SHUFFLES)]
+
+    def peaks(self, series: list[Series]) -> np.ndarray:
+        """Highest drop in chi-squared of each series and of their sum: ``(n_shuffles, k + 1)``."""
+        chunks = [self.frequency[i : i + _CHUNK] for i in range(0, len(self.frequency), _CHUNK)]
+        with ThreadPoolExecutor(THREADS) as pool:
+            return np.max(list(pool.map(lambda f: self._peaks(series, f), chunks)), axis=0)
+
+    def _peaks(self, series, frequency) -> np.ndarray:
+        def waves(times):
+            return np.exp(2j * np.pi * np.outer(times, frequency)).astype(np.complex64)
+
+        def per_visit(wave, weight):
+            return np.add.reduceat(wave * weight.astype(np.float32)[:, None], self.first, axis=0)
+
+        delay, start = waves(self.delay), waves(self.start)
+        twice, start_twice = delay * delay, start * start
+        sums = []
+        for s in series:
+            weight, value = s.weight[self.order], s.value[self.order]
+            one, two = per_visit(delay, weight), per_visit(twice, weight)
+            sums.append((one, per_visit(delay, weight * value), two))
+        out = np.empty((len(self.shuffles), len(series) + 1))
+        for i, shuffle in enumerate(self.shuffles):
+            at, at_twice, total = start[shuffle], start_twice[shuffle], 0.0
+            for k, (s, (one, value, two)) in enumerate(zip(series, sums, strict=True)):
+                wave, y = (np.einsum("vf,vf->f", part, at) for part in (one, value))
+                double = np.einsum("vf,vf->f", two, at_twice)
+                cc = (1 + double.real) / 2 - wave.real**2
+                ss = (1 - double.real) / 2 - wave.imag**2
+                cs = double.imag / 2 - wave.real * wave.imag
+                det = np.maximum(cc * ss - cs * cs, 1e-5)
+                drop = ss * y.real**2 + cc * y.imag**2 - 2 * cs * y.real * y.imag
+                drop = s.scale * drop / det
+                out[i, k] = drop.max()
+                total = total + drop
+            out[i, -1] = total.max()
+        return out
 
 
-def _false_alarm(time, frequency, series, best: float) -> float:
-    """Chance of a peak as high as ``best`` if visits held no common period.
+class Chance(NamedTuple):
+    """How high the highest peak gets if visits hold no common period.
 
     A Gumbel law fitted to the highest peaks of shuffled data extends the estimate below one over
-    the number of shuffles.
+    the number of shuffles. Peaks are fractions of the variance.
     """
-    rng = np.random.default_rng(0)
-    visit = visit_labels(time)
-    chi2 = sum(s.chi2 for s in series)
-    freedom = max(visit.max() + 1 - 3 * len(series), 2)
 
-    def strength(drop):
-        return -0.5 * freedom * np.log1p(-np.minimum(drop / chi2, 1 - 1e-12))
+    centre: float
+    scale: float
+    freedom: int
 
-    peaks = np.array(
-        [
-            strength(_scan(_shuffle_visits(time, visit, rng), frequency, series).sum(0).max())
-            for _ in range(N_SHUFFLES)
-        ]
-    )
-    scale = max(np.std(peaks, ddof=1) * np.sqrt(6) / np.pi, 1e-9)
-    centre = peaks.mean() - np.euler_gamma * scale
-    return float(-np.expm1(-np.exp(-(strength(best) - centre) / scale)))
+    @classmethod
+    def fit(cls, peaks: np.ndarray, n_visits: int, n_series: int) -> Chance:
+        freedom = max(n_visits - 3 * n_series, 2)
+        strength = cls._strength(peaks, freedom)
+        scale = max(np.std(strength, ddof=1) * np.sqrt(6) / np.pi, 1e-9)
+        return cls(float(strength.mean() - np.euler_gamma * scale), float(scale), freedom)
+
+    @staticmethod
+    def _strength(fraction, freedom):
+        return -0.5 * freedom * np.log1p(-np.minimum(fraction, 1 - 1e-12))
+
+    def false_alarm(self, fraction: float) -> float:
+        """Chance of a peak as high as this."""
+        strength = self._strength(fraction, self.freedom)
+        return float(-np.expm1(-np.exp(-(strength - self.centre) / self.scale)))
+
+    def needed(self, false_alarm: float) -> float:
+        """Height of the peak that has this chance."""
+        strength = self.centre - self.scale * np.log(-np.log1p(-false_alarm))
+        return float(-np.expm1(-2 * strength / self.freedom))
 
 
 def _peak_near(frequency, power, target: float, width: float) -> tuple[float, float]:
@@ -138,7 +214,7 @@ def _peak_near(frequency, power, target: float, width: float) -> tuple[float, fl
     return float(frequency[best]), float(power[best])
 
 
-def _alternation(time, frequency: float, series: list[_Series]) -> float:
+def _alternation(time, frequency: float, series: list[Series]) -> float:
     """Drop in chi-squared per term when successive cycles may differ.
 
     Compares a wave at ``frequency`` with one that also holds terms at one half and three halves
@@ -202,8 +278,9 @@ def chromatic_periodogram(
     variance of colour alone, which any error in the brightness of a transit leaves untouched.
 
     The grid runs from one cycle per baseline to 12 per day, five points per resolution element.
-    ``false_alarm`` comes from exchanging the dates of whole visits, so that transits hours apart
-    do not count as independent evidence. It is extrapolated from 40 such exchanges, so take values
+    ``false_alarm`` belongs to the highest peak of ``total``, ``colour_false_alarm`` to that of
+    ``colour``. They come from exchanging the dates of whole visits, so that transits hours apart
+    do not count as independent evidence, and are extrapolated from 40 exchanges. So take values
     below about 0.01 as orders of magnitude.
 
     An eclipsing binary usually peaks at *half* its orbital period, because it fades twice per
@@ -213,20 +290,20 @@ def chromatic_periodogram(
     time, brightness, colour = _series(spectra, steady)
     if len(time) < 10:
         raise ValueError(f"{len(time)} usable transits are too few for a period search")
-    baseline = np.ptp(time)
-    lo = 1 / baseline if minimum_frequency is None else float(minimum_frequency)
-    hi = MAXIMUM_FREQUENCY if maximum_frequency is None else float(maximum_frequency)
-    if not 0 < lo < hi:
-        raise ValueError("frequencies must satisfy 0 < minimum < maximum")
-    step = 1 / (OVERSAMPLING * baseline)
-    frequency = np.arange(lo, hi + step, step)
-    series = [_Series(*brightness), _Series(*colour)]
-    drop = _scan(time, frequency, series)
-    total = drop.sum(axis=0) / sum(s.chi2 for s in series)
+    frequency = search_grid(time, minimum_frequency, maximum_frequency)
+    lo, step = frequency[0], frequency[1] - frequency[0]
+    series = [Series(*brightness), Series(*colour)]
+    drop = scan(time, frequency, series)
+    chi2 = sum(s.chi2 for s in series)
+    total = drop.sum(axis=0) / chi2
     window = _window(time, frequency)
     best = _refine(time, frequency[total.argmax()], step, series, lo)
     best_colour = _refine(time, frequency[drop[1].argmax()], step, series[1:], lo)
     alternation = _alternation(time, best, series)
+    shuffled = Shuffled(time, frequency)
+    _, tint, both = shuffled.peaks(series).T
+    chance = Chance.fit(both / chi2, shuffled.n_visits, 2)
+    colour_chance = Chance.fit(tint / series[1].chi2, shuffled.n_visits, 1)
     return Periodogram(
         frequency=frequency,
         total=total,
@@ -234,9 +311,10 @@ def chromatic_periodogram(
         window=window,
         best_frequency=best,
         best_colour_frequency=best_colour,
-        false_alarm=_false_alarm(time, frequency, series, drop.sum(axis=0).max()),
+        false_alarm=chance.false_alarm(total.max()),
         aliases=_aliases(time, frequency, total, window, best, alternation),
-        baseline=float(baseline),
+        baseline=float(np.ptp(time)),
+        colour_false_alarm=colour_chance.false_alarm(drop[1].max() / series[1].chi2),
     )
 
 

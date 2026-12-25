@@ -29,19 +29,29 @@ from .export import save, to_table
 from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
 from .plot.animate import NothingToShow
-from .quality import BRIGHT, is_bright, mask_warnings, neighbour_warning, quality_report
+from .quality import (
+    BRIGHT,
+    extra_light_warning,
+    is_bright,
+    mask_warnings,
+    neighbour_warning,
+    quality_report,
+)
 from .sed import (
     BinaryParameters,
     CoefficientData,
     CycleParameters,
+    Explanation,
     InfraredData,
     MapExtinction,
     StarParameters,
+    explain_change,
     fit_binary,
     fit_cycle,
     fit_star,
     map_extinction,
 )
+from .sed.causes import check_pattern
 from .sed.dustmap import NoDustMap, position
 from .sed.fit import measured
 from .steady import fit_steady
@@ -67,6 +77,10 @@ TOO_FEW_DIGITS = (
 BEYOND = (
     "The star may lie beyond the last star of the dust map, so the map was not used. Its A0 of "
     "{} is a lower limit."
+)
+MAY_ECLIPSE = (
+    "DR4 lists this star as an eclipsing binary. Eclipses are not among these causes: fit them "
+    "with `star.eclipses(period)` and use `binary_parameters()`."
 )
 DUST_CONFLICT = 3.0  # errors, between the dust map and the fit that used it
 HEADINGS = {  # of the figures in a report
@@ -265,9 +279,18 @@ class Source:
         if empty := len(self.epochs) - self.n_transits:
             have = "transit has" if empty == 1 else "transits have"
             report.warnings.insert(0, f"{empty} more {have} no spectrum in DR4.")
-        if crowded := neighbour_warning(self.neighbours):
-            report.warnings.append(crowded)
+        if other := self._other_light():
+            report.warnings.append(other)
         return report
+
+    def _other_light(self) -> str | None:
+        """Warn of light in the spectra that is not the star's, from a known neighbour or not."""
+        if crowded := neighbour_warning(self.neighbours):
+            return crowded
+        g = self.summary.get("phot_g_mean_mag")
+        if g is None:
+            return None
+        return extra_light_warning(self.steady, products.steady_magnitude(self.steady, "Gaia G"), g)
 
     # --------------------------------------------------------------------------- products
 
@@ -583,17 +606,9 @@ class Source:
         rows = zip(g["transit_id"], g["flux"], g["flux_error"], strict=True)
         return {int(i): (float(f) / middle, float(e) / middle) for i, f, e in rows}
 
-    def fit(self, timebasis: TimeBasis | None = None, **options) -> Analysis:
-        """Fit how the spectrum changes, and test whether the change of colour is real.
-
-        Without ``timebasis``, uses the period or eclipses in the DR4 variability tables.
-        ``options`` are those of :func:`varixp.model.fit_ratio`, such as ``n_null``, the number of
-        repeats with shuffled times.
-        """
-        given = timebasis is not None
-        if not given:
-            timebasis = self.timebasis()
-        elif isinstance(timebasis, type) or not hasattr(timebasis, "design"):
+    def _pattern(self, timebasis) -> TimeBasis:
+        """A pattern of change that was given, checked and with its phase zero."""
+        if isinstance(timebasis, type) or not hasattr(timebasis, "design"):
             raise TypeError(
                 f"{timebasis!r} is not a pattern of change. Pass star.periodic(0.24), "
                 "vx.Eclipses(...), vx.Smooth(...), vx.States(...) or vx.Template(...)."
@@ -602,13 +617,54 @@ class Source:
         if period:
             self._check_length(period)
         if period and getattr(timebasis, "epoch", 0.0) is None:
-            timebasis = replace(timebasis, epoch=self._time_of_minimum(period))
+            return replace(timebasis, epoch=self._time_of_minimum(period))
+        return timebasis
+
+    def sensitivity(
+        self,
+        timebasis: TimeBasis | None = None,
+        *,
+        level: float = 0.95,
+        periods: tuple[float, float] | None = None,
+        n: int | None = None,
+        seed: int = 0,
+    ) -> products.Sensitivity:
+        """How large a change of colour would have been found, had it been there.
+
+        Adds changes of known size to the star's own transits and repeats the test on each. Use it
+        when no change is found, to say what is ruled out. The ``limit`` of the result is the size
+        from which a share ``level`` of the changes is found: 0.01 means that blue light (400-500
+        nm) gains 1% on red light (750-900 nm) between the extremes of the change.
+
+        With a ``timebasis``, such as ``star.periodic(0.7)`` or ``vx.Smooth()``, the changes follow
+        that pattern, and the test is the verdict of :meth:`fit`. This takes about a minute. Without
+        one they are sine waves of any period, or within ``periods``, a shortest and a longest one
+        in days. The test is then the colour peak of :meth:`periodogram`. ``n`` is the number of
+        changes to try. See :func:`varixp.products.sensitivity`.
+        """
+        if timebasis is not None:
+            timebasis = self._pattern(timebasis)
+        return products.sensitivity(
+            self.spectra, self.steady, timebasis, level=level, periods=periods, n=n, seed=seed
+        )
+
+    def fit(self, timebasis: TimeBasis | None = None, **options) -> Analysis:
+        """Fit how the spectrum changes, and test whether the change of colour is real.
+
+        Without ``timebasis``, uses the period or eclipses in the DR4 variability tables.
+        ``options`` are those of :func:`varixp.model.fit_ratio`, such as ``n_null``, the number of
+        repeats with shuffled times.
+        """
+        given = timebasis is not None
+        timebasis = self._pattern(timebasis if given else self.timebasis())
+        period = getattr(timebasis, "period", None)
         options.setdefault("anchor", self.anchor())
         with ThreadPoolExecutor(1) as pool:  # the Archive is slow, so ask while the fit runs
-            neighbours = pool.submit(lambda: self.neighbours)
+            known = pool.submit(lambda: (self.neighbours, self.summary))
             fit = fit_ratio(self.spectra, self.steady, timebasis, **options)
-        if crowded := neighbour_warning(neighbours.result()):
-            fit.verdict.warnings.append(crowded)
+        known.result()
+        if other := self._other_light():
+            fit.verdict.warnings.append(other)
         if period and given:
             best = products.refine_period(self.spectra, self.steady, period)
             if not best.covered:
@@ -700,6 +756,25 @@ class Analysis:
         ``star`` holds the steady parameters. By default they come from ``source.parameters()``.
         """
         return fit_cycle(self.fit, star or self.source.parameters(), n)
+
+    def explain(self, star: StarParameters | None = None) -> Explanation:
+        """What may cause the change: temperature, size, dust, spots, hot light or a line.
+
+        Each cause predicts the colour of visits that it has not seen, and those that predict much
+        worse than the best are ruled out. ``answer`` names the cause that is left, or is ``None``
+        if several are possible or none is enough. See :func:`varixp.sed.explain_change`.
+
+        ``star`` holds the steady parameters. By default they come from ``source.parameters()``.
+        """
+        check_pattern(self.fit)  # before anything is downloaded
+        star = star or self.source.parameters()
+        out = explain_change(self.source.spectra, self.fit, star, self.source.anchor())
+        if any(
+            row.get("primary_phase") is not None or row.get("class") == "ECL"
+            for row in self.source.variability
+        ):
+            out.warnings.insert(0, MAY_ECLIPSE)
+        return out
 
     def binary_parameters(
         self,

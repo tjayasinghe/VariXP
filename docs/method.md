@@ -34,6 +34,11 @@ y_{ei} = s_e \sum_j A_{e,ij}\, h_0(u_j) \Big[ 1 + \sum_{k,m} H_k(t_e)\, S_m(\lam
 
 BP and RP are fitted together with one brightness for each transit. That is what makes small changes of colour visible.
 
+Some transits cannot be used, and `star.quality()` gives the reason for each. One reason is easy to mistake for an eclipse: a
+[window that missed the star](validation.md#windows-that-missed-the-star), so that nearly all of its light is lost. VariXP only
+leaves it out if a second window at the same moment shows the star at least 10 times brighter. A star cannot have two
+brightnesses at once, so a real eclipse always stays.
+
 ## Is the change of colour real?
 
 VariXP calls a colour change *supported* only if it passes two tests.
@@ -43,6 +48,50 @@ VariXP calls a colour change *supported* only if it passes two tests.
 - **The gain survives leaving out any one CCD strip**, so it does not come from one detector.
 
 Results that fail are still drawn, but every figure says so.
+
+## What would have been found
+
+If a star shows no change, VariXP can say [how large a change it would have found](guide/sensitivity.md). It adds changes of
+known size to the star's own transits, with their real times, noise and faults, and repeats the test on each. The limit is the size
+from which 95% of them are found.
+
+- **With a known pattern**, the test is the one above, with its 99 shuffles and all choices of settings.
+- **Without a period**, the test is the highest peak of the periodogram in colour, against 40 shuffles of the visits. The height
+  that a peak needs is worked out with the change in place. A real change is shared by all transits of a visit, so
+  shuffled visits then show higher peaks than those of a quiet star. A fixed height would make the limits too good.
+
+## One score for many stars
+
+[`vx.screen()`](guide/screen.md) has no period to test, so it asks how unusual a star is.
+
+- **One number per transit**: the balance of blue against red light, with the brightness left free. Transits that are 20 times brighter or
+  fainter than usual are left out as well, because they hold another star or an artefact.
+- **Four signs** speak for a change: too much scatter, agreement within a visit, agreement between visits that follow each other, and
+  a colour that follows the brightness.
+- **Constant stars are the measure.** Shuffling a star's own transits would not be fair, because the instrument makes the colour of
+  every star follow its brightness a little. So the first three signs are compared with those of 5368 constant stars, at the same
+  brightness and colour, and the score says how many of these reach as much. The fourth is a test of its own, for stars
+  whose brightness changes by more than 2%.
+
+## What causes a change
+
+[`result.explain()`](guide/causes.md) compares causes: temperature, size, dust, spots, hot light and lines.
+
+- **Each cause becomes a track.** Model atmospheres, the Fitzpatrick (1999) dust law or a black body say how the spectrum changes as the
+  cause grows, and ESA's instrument model says what Gaia records of it. Eight kinds of dust, five of spots and up to 14
+  temperatures of hot light are tried.
+- **The brightness fixes the colour.** A cause that works alone says how much light is lost for every change of colour. So the
+  brightness of a transit predicts its colour, and nothing is adjusted from transit to transit. A change of temperature may also come with a
+  change of size. It then follows the pattern in time instead.
+- **Unseen visits decide.** Every cause predicts the visits left out of its fit, as in the test of the change itself. A cause is
+  ruled out if it does worse than the best one by 2.5 times the scatter between visits. If a free change of colour does far better than
+  every cause, the answer is that none of them is enough.
+- **No verdict without models.** A cause whose models end before the change that it would need is not ruled out, but listed as not
+  tried.
+- **Hα and Hβ are left out** of this comparison and tested on their own, against the light beside them. If only a line changes, the
+  line is the answer.
+
+A change of size is never ruled out if the change of colour itself is not supported.
 
 ## Temperature, dust, radius and luminosity
 

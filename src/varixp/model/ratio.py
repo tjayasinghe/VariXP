@@ -109,7 +109,7 @@ def fit_ratio(
         raise ValueError(
             f"only {len(reduced.time)} usable transits; at least {MIN_TRANSITS} are needed"
         )
-    bases = _candidates(timebasis, reduced.time)
+    bases = candidates(timebasis, reduced.time)
     if not np.any(np.ptp(bases[0].design(reduced.time), axis=0) > 1e-6):
         raise ValueError(
             f"This pattern does not change between the {len(reduced.time)} transits, which lie "
@@ -210,7 +210,7 @@ def _missed_visits(data: _Measured, solution: _Solution, rejected) -> int:
     return int(np.sum(np.array(smallest) > np.log1p(MISSED)))
 
 
-def _candidates(timebasis: TimeBasis, time: np.ndarray) -> list[TimeBasis]:
+def candidates(timebasis: TimeBasis, time: np.ndarray) -> list[TimeBasis]:
     """The time patterns to choose between, simplest first."""
     if hasattr(timebasis, "bind"):
         timebasis = timebasis.bind(time)

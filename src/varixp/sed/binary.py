@@ -22,7 +22,6 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from ..core import BANDS, BandSpectrum, RatioFit, Result
-from ..dispersion import design_matrix
 from ..model.reduction import _g_integrals, reduce_transits
 from ..products.eclipses import depth_spectra
 from .atmospheres import OPTICAL, AtmosphereGrid, load_grid
@@ -43,6 +42,7 @@ from .fit import (
     usable_parallax,
     with_limits,
 )
+from .functions import Functions
 from .infrared import InfraredData
 from .orbit import hidden, limb_darkening, separation
 
@@ -144,17 +144,11 @@ class BinaryParameters(Result):
         return with_limits(self.summary[name], digits)
 
 
-class _Functions:
+class _Functions(Functions):
     """A few functions of wavelength, for BP and RP apart, that span what eclipses can do."""
 
     def __init__(self, fit: RatioFit, single: StarModel, a0: float):
-        self.edges, self.design = {}, []
-        for band in BANDS:
-            u = np.arange(0, 60.01, 0.25)
-            light = design_matrix(band, u) @ fit.steady.coefficients[band]
-            seen = u[light > 0.02 * light.max()]
-            self.edges[band] = np.linspace(seen[0], seen[-1], 80)
-            self.design.append(design_matrix(band, self.edges[band]))
+        super().__init__(fit.steady, 80)
         teff = np.geomspace(*np.clip([3500, 40000], *single.grid.limits()[0]), 14)
         surface = single.grid.flux(teff, 4.3, 0.0, extend=True)[:, :N_OPTICAL]
         surface = surface * np.exp(a0 * single.dimming[:N_OPTICAL])
@@ -166,29 +160,11 @@ class _Functions:
         seen, part = seen / size, part / size[:, None]
         pairs = [(i, j, x) for i in range(14) for j in range(14) for x in (0.1, 1, 10)]
         library = np.concatenate([part[i] / (seen[i] + x * seen[j]) for i, j, x in pairs])
-        half = library.shape[1] // 2
-        x = np.linspace(-1, 1, half)
-        first = [np.ones(2 * half), np.r_[x - 1, x + 1] / 2, np.r_[-np.ones(half), np.ones(half)]]
+        x = np.linspace(-1, 1, self.n)
+        one = np.ones(self.n)
+        first = [np.r_[one, one], np.r_[x - 1, x + 1] / 2, np.r_[-one, one]]
         first.append(np.r_[x**2, x**2] - 1 / 3)
-        q = np.linalg.qr(np.array(first).T)[0]
-        rest = library - library @ q @ q.T
-        more = np.linalg.svd(rest, full_matrices=False)[2][: N_FUNCTIONS - q.shape[1]]
-        self.values = np.vstack([q.T * np.sign(q[0])[:, None], more]) * np.sqrt(2 * half)
-        self.values[0] = 1.0
-        self.inverse = np.linalg.pinv(self.values.T)  # onto the functions
-        left = library - library @ self.inverse.T @ self.values
-        self.error = float(np.abs(left).max())
-
-    def recorded(self, coefficients: np.ndarray) -> np.ndarray:
-        """Spectra as recorded, BP then RP, from coefficients ``(..., 106)``."""
-        parts = (coefficients[..., :51], coefficients[..., 51:])
-        return np.concatenate([c @ d.T for c, d in zip(parts, self.design, strict=True)], axis=-1)
-
-    def at(self, s: BandSpectrum) -> np.ndarray:
-        """All functions at the pseudo-wavelengths of one transit."""
-        half = self.values.shape[1] // 2
-        part = self.values[:, :half] if s.band == "bp" else self.values[:, half:]
-        return np.stack([np.interp(s.u, self.edges[s.band], v) for v in part], axis=1)
+        self.span(np.array(first), library, N_FUNCTIONS)
 
 
 def limb_weights(ln_teff, logg, wavelength) -> np.ndarray:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -15,7 +16,10 @@ EXAMPLES = """examples:
   varixp report "IQ Per"                     figure and report of its change of colour
   varixp report 4285195248971297920 --smooth a star without a period
   varixp binary "IQ Per"                     both stars of an eclipsing binary
+  varixp sensitivity 288832256435328         how large a change would have been found
+  varixp explain 2020938380858128896         what may cause the change
   varixp batch stars.txt --parameters        many stars, one table
+  varixp screen "IQ Per"                     which stars around it change colour
 
 A star is a name, a Gaia DR4 number, "Gaia DR3 <number>" or a position in quotes,
 such as "03:59:44.7 +48:09:04"."""
@@ -88,6 +92,37 @@ def build_parser() -> argparse.ArgumentParser:
         help='wavelength in nm, or a name such as "Ca II triplet" (default: H alpha)',
     )
 
+    sensitivity = command(
+        "sensitivity",
+        "how large a change of colour would have been found",
+        star,
+        _pattern(smooth=True, default="any period"),
+        out,
+    )
+    sensitivity.add_argument(
+        "--periods",
+        nargs=2,
+        type=_positive,
+        metavar=("SHORTEST", "LONGEST"),
+        help="range in days, if you give no pattern (default: 2 hours to the length of the data)",
+    )
+    sensitivity.add_argument(
+        "--level",
+        type=float,
+        default=95,
+        metavar="PERCENT",
+        help="share of the changes that must be found (default: 95)",
+    )
+
+    command(
+        "explain",
+        "possible causes of a change: temperature, size, dust, spots, hot light, a line",
+        star,
+        _pattern(smooth=True),
+        dust,
+        out,
+    )
+
     parameters = command(
         "parameters", "temperature, extinction, radius and luminosity", star, period, dust, out
     )
@@ -128,6 +163,35 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--from", dest="origin", default="auto", metavar="SOURCE")
     batch.add_argument("--ignore-dpac-masks", action="store_true")
 
+    screen = command(
+        "screen", "find stars that change colour, without a period: a patch of sky, a file, a list"
+    )
+    screen.add_argument(
+        "where",
+        nargs="+",
+        help="a name, Gaia number or position: the stars around it, 130 MB to download. Or a file "
+        "of epoch spectra with many stars, or a text file or table that lists stars",
+    )
+    screen.add_argument(
+        "--radius", type=_positive, metavar="DEG", help="all stars within this distance instead"
+    )
+    screen.add_argument(
+        "--limit",
+        type=_positive,
+        default=3.0,
+        metavar="SCORE",
+        help="score of a candidate, 3 for 1 in 1000 constant stars (default: 3)",
+    )
+    screen.add_argument("--no-check", action="store_true", help="do not ask the Gaia Archive")
+    screen.add_argument("--workers", type=int, default=4, help="processes (default: 4)")
+    screen.add_argument(
+        "--most", type=_positive, default=1.0, metavar="GB", help="largest download (default: 1)"
+    )
+    screen.add_argument("--refresh", action="store_true", help="do finished blocks again")
+    screen.add_argument("--from", dest="origin", default="auto", metavar="SOURCE")
+    screen.add_argument("--out", type=Path, default=Path("."), help="output folder (default: here)")
+    screen.add_argument("--format", choices=("png", "pdf", "svg"), default="png", help="of figures")
+
     calibration = command("calibration", "show, set or download ESA's calibration file")
     calibration.add_argument("--set", dest="path", type=Path, help="use this copy from now on")
     calibration.add_argument("--download", action="store_true", help="get it from ESA (1.9 GB)")
@@ -143,13 +207,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _pattern(smooth: bool) -> argparse.ArgumentParser:
+def _pattern(smooth: bool, default="from the DR4 catalogue") -> argparse.ArgumentParser:
     """The options that say how the star changes."""
     parser = argparse.ArgumentParser(add_help=False)
     how = parser.add_mutually_exclusive_group()
-    how.add_argument(
-        "--period", type=_positive, metavar="DAYS", help="default: from the DR4 catalogue"
-    )
+    how.add_argument("--period", type=_positive, metavar="DAYS", help=f"default: {default}")
     if smooth:
         how.add_argument(
             "--smooth",
@@ -259,10 +321,8 @@ def _info(args) -> None:
 
 
 def _report(args) -> None:
-    import varixp as vx
-
     star = _load(args)
-    basis = vx.Smooth(args.smooth) if args.smooth else _given_period(star, args)
+    basis = _given_pattern(star, args)
     options = {"animation": not args.no_animation, "parameters": args.parameters}
     _write_report(star.fit(basis), args, args.tables, **options)
 
@@ -270,6 +330,13 @@ def _report(args) -> None:
 def _given_period(star, args):
     """The pattern of ``--period`` and ``--epoch``, or None for that of the catalogue."""
     return star.timebasis(args.period, args.epoch) if args.period else None
+
+
+def _given_pattern(star, args):
+    """The pattern of ``--smooth`` or ``--period``, or None if neither is given."""
+    import varixp as vx
+
+    return vx.Smooth(args.smooth) if args.smooth else _given_period(star, args)
 
 
 def _write_report(result, args, tables: bool, **options) -> None:
@@ -327,6 +394,29 @@ def _line(args) -> None:
     print(f"{curve}\n\nFigure:  {_save(curve, args, stem)}\nTable:   {curve.save(f'{stem}.ecsv')}")
 
 
+def _sensitivity(args) -> None:
+    star = _load(args)
+    result = star.sensitivity(
+        _given_pattern(star, args), level=args.level / 100, periods=args.periods
+    )
+    stem = f"{_stem(args, star)}_sensitivity"
+    print(f"{result}\n\nFigure:  {_save(result, args, stem)}")
+    print(f"Table:   {result.save(f'{stem}.ecsv')}")
+
+
+def _explain(args) -> None:
+    from .sed.causes import check_pattern
+
+    star = _load(args)
+    result = star.fit(_given_pattern(star, args))
+    check_pattern(result.fit)  # before the models are downloaded
+    print(f"{result.verdict}\n")
+    found = result.explain(star.parameters(extinction=_extinction(args)))
+    stem = f"{_stem(args, star)}_causes"
+    print(f"{found}\n\nFigure:  {_save(found, args, stem)}")
+    print(f"Table:   {found.save(f'{stem}.ecsv')}")
+
+
 def _parameters(args) -> None:
     star = _load(args)
     found = star.parameters(extinction=_extinction(args))
@@ -380,6 +470,31 @@ def _batch(args) -> None:
     print(f"Table:   {args.out / 'summary.csv'}")
 
 
+def _screen(args) -> None:
+    import varixp as vx
+
+    where = " ".join(args.where)
+    found = vx.screen(
+        where,
+        radius=args.radius,
+        limit=args.limit,
+        check=not args.no_check,
+        workers=args.workers,
+        source=args.origin,
+        most=args.most,
+        refresh=args.refresh,
+    )
+    best = found.candidates.head(SHOWN)
+    print(f"{found}\n")
+    if len(best):
+        shown = ["source_id", "g_mag", "score", "signs", "class"]
+        print(f"{best[shown].to_string(index=False)}\n")
+    file = Path(where)
+    name = file.stem if file.is_file() else re.sub(r"[^\w.+-]+", "_", where).strip("_")
+    stem = args.out / f"screen_{name}"
+    print(f"Table:   {found.save(f'{stem}.csv')}\nFigure:  {_save(found, args, stem)}")
+
+
 def _load(args):
     import varixp as vx
 
@@ -412,10 +527,19 @@ def _check(parser, args) -> None:
                 parser.error(f"argument --{name}: only together with --period")
     elif given.get("double_period"):
         parser.error("argument --double-period: not allowed with argument --period")
+    if given.get("periods"):
+        for name in ("period", "smooth"):
+            if given[name]:
+                parser.error(f"argument --periods: not allowed with argument --{name}")
+        if args.periods[0] >= args.periods[1]:
+            parser.error("argument --periods: the shortest period comes first")
+    if not 0 < given.get("level", 95) < 100:
+        parser.error("argument --level: must lie between 0 and 100")
 
 
 LISTS = (".txt", ".csv", ".ecsv", ".tsv", ".dat", ".lst")  # suffixes of files, not of stars
 SAME_PERIOD = 2e-3  # relative difference
+SHOWN = 20  # best stars of a screen that are printed
 CONVINCING = 0.01  # largest false-alarm probability of a period worth following up
 COMMANDS = {
     "batch": _batch,
@@ -423,11 +547,14 @@ COMMANDS = {
     "calibration": _calibration,
     "demo": _demo,
     "dust-map": _dust_map,
+    "explain": _explain,
     "info": _info,
     "line": _line,
     "parameters": _parameters,
     "period": _period,
     "report": _report,
+    "screen": _screen,
+    "sensitivity": _sensitivity,
 }
 
 

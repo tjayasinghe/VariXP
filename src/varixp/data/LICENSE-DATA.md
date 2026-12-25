@@ -8,6 +8,7 @@ were measured from their data, and keep the terms of their source.
 | `sample/*.parquet`, `sample/*.json` | Gaia DR4 spectra, photometry and catalogue values of two stars | ESA/Gaia/DPAC |
 | `sample/calibration.h5` | the rows of ESA's DR4 epoch calibration file that these two stars need | ESA/Gaia/DPAC |
 | `instrument.json` | corrections to that calibration, measured with `scripts/measure_instrument.py` | VariXP, from Gaia DR4 spectra |
+| `screen.json` | how much the colour of constant stars seems to change, measured with `scripts/measure_screen.py` | VariXP, from Gaia DR4 spectra |
 | `infrared_filters.csv` | filter curves of 2MASS and WISE, resampled | SVO Filter Profile Service |
 | `limb_darkening.csv` | quadratic limb darkening of ATLAS models | Claret & Bloemen (2011), VizieR J/A+A/529/A75 |
 

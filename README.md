@@ -152,6 +152,7 @@ The strength of Hα, or any other line, in every transit.
 
 See them all in the [gallery](https://tjayasinghe.github.io/VariXP/gallery.html). There is more: [periods](https://tjayasinghe.github.io/VariXP/guide/stars.html) in brightness and in colour,
 [hundreds of stars at once](https://tjayasinghe.github.io/VariXP/guide/batch.html),
+[a search of thousands](https://tjayasinghe.github.io/VariXP/guide/screen.html) for those that change colour,
 [films, reports and tables](https://tjayasinghe.github.io/VariXP/guide/output.html) in the formats astronomers use, and a
 [command line](https://tjayasinghe.github.io/VariXP/guide/command-line.html) for all of it.
 
@@ -160,13 +161,21 @@ See them all in the [gallery](https://tjayasinghe.github.io/VariXP/gallery.html)
 A model with changing colour always fits better than one without. VariXP therefore asks whether it predicts visits that it has
 **not** seen, and compares the answer with 99 repeats in which the times are shuffled. If a star fails, every figure says so.
 
+`star.sensitivity()` then says how large a change would have been found, so that you can publish a limit.
+
+If the change is real, `result.explain()` compares possible causes: temperature, size, dust, spots, hot light or a spectral line.
+If several fit equally well, it says so.
+
 | Tested on | Result |
 |---|---|
-| 60 random stars, 180 tries | no false detection |
+| 60 random stars, 240 tries | 2 false detections, as expected at a threshold of 1% |
 | The same stars with a 1% change of colour added | found in 83% of tries for bright stars, 30% for faint ones, with the right size |
+| 702 more changes, each at the limit that VariXP gave for its star | 96% found, where 95% were promised |
+| 5368 constant stars, scored by `vx.screen()` | 0.09% reached the score that 0.1% should reach |
+| 420 changes of known cause, added to the same stars | 116 were given a single cause, all of them right. For most others VariXP said that it cannot tell |
 | ESA's own mean spectra of 97 stars | the shape agrees within 0.9% for the median star |
 | A Cepheid in Gaia's own photometry | the change in G agrees within 0.2% |
-| 94 published eclipsing binaries | temperatures +0.7% ± 3.9%, radii −0.2% ± 5.3% |
+| 97 published eclipsing binaries | temperatures +0.8% ± 4.1%, radii −0.3% ± 5.9% |
 
 [All tests](https://tjayasinghe.github.io/VariXP/validation.html), including those that did not go well, and
 [what to watch out for](https://tjayasinghe.github.io/VariXP/limits.html), are in the documentation. Please read the second page before

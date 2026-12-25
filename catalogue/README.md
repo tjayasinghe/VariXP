@@ -40,15 +40,15 @@ the period was replaced when its first version failed on narrow eclipses, withou
 | Flag | Raised when | Systems |
 |---|---|---|
 | `close` | a radius exceeds a quarter of the separation | 130 |
-| `misfit` | the model misses the eclipses by more than 2.5% or the spectrum by more than 8% | 44 |
-| `mass` | the orbit needs a total mass more than 0.1 dex from what such stars usually weigh | 35 |
+| `misfit` | the model misses the eclipses by more than 2.5% or the spectrum by more than 8% | 45 |
+| `mass` | the orbit needs a total mass more than 0.1 dex from what such stars usually weigh | 34 |
 | `astrometry` | Gaia's `ruwe` is above 1.4 (11 systems) or missing (21) | 32 |
 | `third_star` | both eclipses are much deeper in blue than in red | 13 |
-| `cool` | a star is below 4,000 K, where the model atmospheres misfit | 9 |
+| `cool` | a star is below 4,000 K, where the model atmospheres misfit | 10 |
 | `period` | Gaia and VSX disagree about the period, and G cannot settle it | 3 |
 | `parallax` | the parallax is below 10 times its error | 3 |
 | `one_deep_eclipse`, `few_in_eclipse`, `hot` | see [what to watch out for](https://tjayasinghe.github.io/VariXP/limits.html#two-stars-of-a-binary) | 0 |
-| `radius_ratio` | the 68% range of the ratio of the radii spans more than 30%, or a separate solution is nearly as good | 73 |
+| `radius_ratio` | the 68% range of the ratio of the radii spans more than 30%, or a separate solution is nearly as good | 74 |
 | `dust` | the dust map was not used, or the spectrum disagrees with it | 9 |
 
 * **A**: no flag. 4 systems.
@@ -88,10 +88,15 @@ fit. ASASSN-V J032832.90+124942.1 may be such a pair.
   with a scatter of 15%, and the size of both stars together 7% smaller. That is what treating stretched stars
   as spheres should do. Those solutions take one temperature from a colour, so they are not exact either.
 * **A better search.** The comparisons with Gaia's own solutions and with published light curves, and the test
-  without the dust map below, used the first version of this table. The search for the best fit has improved since.
+  without the dust map below, used the first version of this table. The search for the best fit improved after that.
   The median temperature and radius changed by less than 0.3%. A temperature or radius changed by more than 5% in
-  38 systems, all of quality C. Three of them (6964963781036800, 14994010003806592 and 22581774106859520) have a
-  very different and much more likely solution now.
+  38 systems, all of quality C. Three of them (6964963781036800, 14994010003806592 and 22581774106859520) got a
+  very different and much more likely solution.
+* **Windows that missed the star.** Gaia sometimes records a star twice at the same moment, and one of the two windows
+  misses it. VariXP now leaves such transits out. Eight systems had one or two of them and were fitted again. All are
+  still of quality C. In 6964963781036800, 31320692524570624 and 33020601924851072, which nearly touch, the smaller star
+  is now the larger one. In 30397755591513728 the cooler star is now the hotter one. The sum of both radii changed by
+  18% in 33020601924851072 and by less than 5% in the other seven.
 * **Dust.** Without the dust map, the three new systems come out 2 to 6% hotter and 1 to 4% smaller. That is about
   one error.
 * **Cool pairs.** Two well-separated pairs of red dwarfs (7267569996778112 and 10260990403405184) come out with
@@ -100,9 +105,9 @@ fit. ASASSN-V J032832.90+124942.1 may be such a pair.
 
 ## Columns
 
-`_low` and `_high` are the 68% limits. They include the errors that a fit cannot know, as tested on the 94
+`_low` and `_high` are the 68% limits. They include the errors that a fit cannot know, as tested on 97
 published binaries without a warning of a third star or a misfit. There, 67% of the values agree within one error, but
-only 91% within two.
+only 90% within two.
 
 | Column | Meaning |
 |---|---|

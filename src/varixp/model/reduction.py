@@ -13,7 +13,7 @@ of one per sample, because quoted errors can be several times too small for brig
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import pairwise
 
@@ -21,7 +21,7 @@ import gaiaxpy as gx
 import numpy as np
 from gaiaxpy.core.config import load_xpsampling_from_file
 
-from ..core import BANDS, BandSpectrum, SteadySpectrum, wavelength_basis
+from ..core import BANDS, WAVELENGTH_RANGE, BandSpectrum, SteadySpectrum, wavelength_basis
 from ..dispersion import times_smooth
 
 MIN_GOOD_SAMPLES = 30
@@ -61,6 +61,27 @@ class Reduced:
             self.g_band,
             self.dropped,
         )
+
+    def tinted(self, line, change: np.ndarray) -> Reduced:
+        """The same transits after a further change of colour.
+
+        The spectrum of each transit becomes ``1 + change * line . wavelength_basis(nm, 2)`` times
+        what it was. This is what the same change of the measured samples would give: their weights
+        stay as they are, because the smooth fit that sets them follows any straight slope.
+        """
+        k = min(self.P)
+        inverse = np.linalg.pinv(self.P[k], rcond=1e-10, hermitian=True)
+        brightness = np.einsum("nkl,nl,k->n", inverse, self.b[k], self.g_band[k])
+        nm = np.geomspace(*WAVELENGTH_RANGE, 50)
+        target = wavelength_basis(nm, 2) @ np.asarray(line, float)
+        yy, b = self.yy, {}
+        for k, P in self.P.items():
+            along = np.linalg.lstsq(wavelength_basis(nm, k), target, rcond=None)[0]
+            added = np.outer(brightness * change, along)
+            moved = np.einsum("nkl,nl->nk", P, added)
+            yy = self.yy + np.sum(added * (2 * self.b[k] + moved), axis=1)
+            b[k] = self.b[k] + moved
+        return replace(self, yy=yy, b=b)
 
 
 def unit_ratio(k: int) -> np.ndarray:
@@ -145,6 +166,9 @@ def reduce_transits(
         time = next(iter(pair.values())).time
         if len(pair) < 2:
             dropped[tid] = (time, f"only {next(iter(pair)).upper()} was observed")
+            continue
+        if fault := pair["bp"].fault or pair["rp"].fault:
+            dropped[tid] = (time, fault)
             continue
         blocks = [_band_block(pair[band], steady, every) for band in BANDS]
         few = [

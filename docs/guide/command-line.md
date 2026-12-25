@@ -9,10 +9,13 @@ varixp report "IQ Per"                      # a figure and a report
 varixp report "IQ Per" --parameters         # with temperatures and radii
 varixp report 4285195248971297920 --smooth  # a star without a period
 varixp period 6275814115655025024           # look for periods
+varixp sensitivity 288832256435328         # how large a change would have been found
+varixp explain 2020938380858128896         # what may cause the change
 varixp line 4285195248971297920             # H alpha through time
 varixp parameters "IQ Per"                  # temperature, dust, radius, luminosity
 varixp binary "IQ Per"                      # both stars of an eclipsing binary
 varixp batch stars.txt --out results        # many stars, one table
+varixp screen "IQ Per"                      # which stars around it change colour
 ```
 
 A star is a name, a Gaia DR4 number, `"Gaia DR3 <number>"`, or a position in quotes such as `"03:59:44.7 +48:09:04"`. Files go to the current

@@ -12,7 +12,7 @@ import pytest
 import varixp as vx
 from varixp.cli import main
 from varixp.plot.animate import NothingToShow
-from varixp.quality import neighbour_warning
+from varixp.quality import extra_light, neighbour_warning
 from varixp.samples import FOLDER
 
 PERIOD = 0.24045815
@@ -141,6 +141,40 @@ def test_a_close_neighbour_is_mentioned_with_every_verdict(monkeypatch):
     offline.__dict__.pop("neighbours")
     assert "Another star lies 0.6 arcsec" in str(offline.fit(pattern, n_null=19).verdict)
     assert "Another star lies 0.6 arcsec" in " ".join(offline.quality().warnings)
+
+
+def test_a_star_that_changes_may_be_brighter_than_its_average():
+    assert extra_light(0.25, 0.6) == extra_light(-0.5, 0.6) == extra_light(np.nan, 0.6) == 0
+    assert extra_light(0.04, 0.0) == 0 and extra_light(0.06, 0.0) > 0
+    assert extra_light(0.5, 0.6) == pytest.approx(0.585, abs=0.001)
+
+
+def test_light_that_is_not_the_stars_is_mentioned_with_every_verdict():
+    """The spectra are half a magnitude too bright for the star, and no neighbour is known."""
+    source = star("quiet_star")
+    g = vx.products.steady_magnitude(source.steady, "Gaia G")
+    pattern = vx.Periodic(29.07, epoch=0.0, harmonics=1)
+
+    def said(neighbours, **summary):
+        source.neighbours, source.summary = neighbours, summary
+        verdict, report = source.fit(pattern, n_null=19).verdict, source.quality()
+        found = [w for w in verdict.warnings if "near 63 days" in w]
+        assert found == [w for w in report.warnings if "near 63 days" in w]
+        return " ".join(found)
+
+    words = said([], phot_g_mean_mag=g + 0.5)
+    assert f"hold 58% more light than the star, whose G is {g + 0.5:.2f} mag" in words
+    assert said([], phot_g_mean_mag=g + 0.03) == said([], phot_g_mean_mag=np.nan) == said([]) == ""
+    known = said([neighbour(0.6, 0.6)], phot_g_mean_mag=g + 0.5)
+    assert "Another star lies 0.6 arcsec" in known and "hold" not in known  # one reason is enough
+
+
+@pytest.mark.parametrize("name", ["eclipsing binary", "quiet star"])
+def test_the_samples_hold_no_extra_light(name):
+    source = vx.sample(name)
+    g = vx.products.steady_magnitude(source.steady, "Gaia G")
+    assert g == pytest.approx(source.summary["phot_g_mean_mag"], abs=0.1)
+    assert source._other_light() is None
 
 
 def test_spectra_of_one_photometer_have_no_calibrated_spectrum():

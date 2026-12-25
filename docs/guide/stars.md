@@ -47,7 +47,8 @@ star.neighbours  # other stars within 5 arcseconds, with their distance and brig
 star.quality()  # which transits are usable, and why others are not
 ```
 
-A close and bright neighbour can fake a change of colour. VariXP then says so with every result.
+A close and bright neighbour can fake a change of colour. VariXP then says so with every result, also if Gaia does not list the
+neighbour but the spectra hold more light than the star.
 [When that happens](../limits.md#changes-of-colour-and-brightness)
 
 ## Light curves in any band
@@ -79,4 +80,5 @@ search.plot()
 
 The search looks at brightness and at colour separately. A real pulsation shows up in both. `search.aliases` lists other periods
 that would look alike with Gaia's sampling. An eclipsing binary with two similar eclipses gives half its true period, as this one
-does. `search.false_alarm` is the probability that noise alone gives such a peak.
+does. `search.false_alarm` is the probability that noise alone gives such a peak, and `search.colour_false_alarm` is the same for the
+peak in colour. If there is none, [find out what would have been seen](sensitivity.md).

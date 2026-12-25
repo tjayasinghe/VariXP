@@ -15,6 +15,7 @@ from varixp import calibration as cal
 from varixp import instrument as ins
 from varixp.core import BANDS, Config
 from varixp.io import transfer
+from varixp.model.reduction import reduce_transits
 from varixp.quality import quality_report
 from varixp.samples import FOLDER
 from varixp.simulate import gaia_like_times, make_spectra
@@ -145,6 +146,57 @@ def test_masked_samples_are_accounted_for(stars):
             inside = (s.pwl >= 0) & (s.pwl <= 60)
             lost = ~s.good & ~s.dpac_masked & np.isfinite(s.flux) & inside
             assert lost.sum() <= 5
+
+
+def recorded_twice(frame, row, factor, later=0.0):
+    """The table with a second record of a transit, ``factor`` times brighter, ``later`` days on."""
+    again = frame.iloc[[row]].copy()
+    for band in BANDS:
+        again[f"{band}_flux"] = [x * factor for x in again[f"{band}_flux"]]
+        again[f"{band}_obs_time"] += later
+    again["transit_id"] += 1
+    return pd.concat([frame, again], ignore_index=True), int(again["transit_id"].iloc[0])
+
+
+def used(frame):
+    """Everything that the steps of an analysis keep, and what they say about the rest."""
+    spectra = next(iter(ins.build_spectra(frame, MINI).values()))
+    steady = fit_steady(spectra)
+    return spectra, steady, reduce_transits(spectra, steady, [2])
+
+
+@pytest.mark.parametrize("name", ["quiet", "showcase"])
+def test_a_window_that_missed_the_star_is_left_out(epochs, name):
+    """Gaia recorded the star twice at one moment, the second time with 1% of its light."""
+    frame, missed = recorded_twice(epochs[name], 10, 0.01)
+    spectra, steady, reduced = used(frame)
+    before = used(epochs[name])
+    assert "missed the star (100 times fainter" in steady.rejected[missed]
+    assert reduced.dropped[missed][1] == steady.rejected[missed]
+    assert set(steady.rejected) - {missed} == set(before[1].rejected)
+    for band in BANDS:
+        np.testing.assert_allclose(steady.coefficients[band], before[1].coefficients[band])
+    np.testing.assert_array_equal(reduced.transit_id, before[2].transit_id)
+    table = quality_report(spectra, steady).table.set_index("transit_id")
+    assert not table.used[missed].any() and (table.n_spikes[missed] == 0).all()
+
+
+def test_only_a_second_window_proves_that_the_first_missed(epochs):
+    """A star that fades by itself stays, also when it is back within hours."""
+    faded, hours_later = recorded_twice(epochs["quiet"], 10, 0.01, later=0.074)
+    spectra, _, _ = used(faded)
+    assert not any(s.fault for s in spectra)
+    assert all(s.good.sum() > 40 for s in spectra if s.transit_id == hours_later)
+    timeless, _ = recorded_twice(epochs["quiet"], 10, 0.01, later=np.nan)
+    assert not any(s.fault for s in next(iter(ins.build_spectra(timeless, MINI).values())))
+    both, _ = recorded_twice(epochs["quiet"], 10, 0.7)
+    assert not any(s.fault for s in used(both)[0])
+    deep = epochs["quiet"].copy()  # both records of a moment show the star in eclipse
+    for band in BANDS:
+        deep[f"{band}_flux"] = [
+            x * 0.02 if i == 10 else x for i, x in enumerate(deep[f"{band}_flux"])
+        ]
+    assert not any(s.fault for s in used(recorded_twice(deep, 10, 0.9)[0])[0])
 
 
 # --------------------------------------------------------------------- steady spectrum
