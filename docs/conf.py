@@ -43,6 +43,7 @@ html_theme = "furo"
 html_title = "VariXP"
 html_favicon = "assets/icon.svg"
 html_static_path = ["_static", "assets"]
+html_extra_path = ["extra"]  # pages of their own, copied as they are
 html_css_files = ["varixp.css"]
 html_show_sphinx = False
 html_theme_options = {

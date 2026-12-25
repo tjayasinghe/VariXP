@@ -23,6 +23,15 @@ varixp demo
 
 The demo analyses a real eclipsing binary that comes with the package. Nothing else needs to be downloaded.
 
+:::{card} Tune a star
+:link: tune-a-star
+:link-type: doc
+:img-top: gallery/tune_a_star.webp
+:class-card: wide
+
+Nothing to install: drag a filter across the spectrum of a real star in your browser, and its light curve follows.
+:::
+
 ::::{grid} 1 1 2 2
 :gutter: 3
 
@@ -75,6 +84,7 @@ but do not use them commercially.
 
 install
 quickstart
+tune-a-star
 gallery
 ```
 
