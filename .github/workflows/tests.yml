@@ -36,7 +36,9 @@ jobs:
         os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13", "3.14"]
         include:
-          - { os: macos-latest, python: "3.12" }
+          # Not macos-latest: GitHub is short of Apple silicon and often cancels the job after 15 minutes
+          # without starting it. The Intel machines run the same macOS and are free within seconds.
+          - { os: macos-26-intel, python: "3.12" }
           - { os: windows-latest, python: "3.12" }
     steps:
       - uses: actions/checkout@v7
