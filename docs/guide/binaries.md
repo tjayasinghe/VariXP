@@ -28,7 +28,7 @@ the figure shows the brightness without them.
 
 ## When to trust it
 
-For 94 published binaries, 93% of the temperatures and 86% of the radii are within 10% of the published values. It works best when
+For 97 published binaries, 92% of the temperatures and 86% of the radii are within 10% of the published values. It works best when
 
 - both eclipses are deep and were seen several times;
 - the stars are well apart: no radius above a quarter of the separation;

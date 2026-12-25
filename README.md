@@ -175,7 +175,7 @@ If several fit equally well, it says so.
 | 420 changes of known cause, added to the same stars | 116 were given a single cause, all of them right. For most others VariXP said that it cannot tell |
 | ESA's own mean spectra of 97 stars | the shape agrees within 0.9% for the median star |
 | A Cepheid in Gaia's own photometry | the change in G agrees within 0.2% |
-| 94 published eclipsing binaries | temperatures +0.7% ± 3.9%, radii −0.2% ± 5.3% |
+| 97 published eclipsing binaries | temperatures +0.8% ± 4.1%, radii −0.3% ± 5.9% |
 
 [All tests](https://tjayasinghe.github.io/VariXP/validation.html), including those that did not go well, and
 [what to watch out for](https://tjayasinghe.github.io/VariXP/limits.html), are in the documentation. Please read the second page before

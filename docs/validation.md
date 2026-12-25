@@ -16,7 +16,7 @@ In short:
 | If it names the cause of a change, is that right? | In all 116 cases, out of 420 changes of known cause. For most of the others it could not tell |
 | Do the 68% intervals mean 68%? | They held the truth in 66% of 480 tries |
 | Do the calibrated spectra agree with ESA's? | Within 0.9% in shape for the median star |
-| Are temperatures and radii right? | For 94 published eclipsing binaries, temperatures differ by +0.7% ± 3.9% and radii by −0.2% ± 5.3% |
+| Are temperatures and radii right? | For 97 published eclipsing binaries, temperatures differ by +0.8% ± 4.1% and radii by −0.3% ± 5.9% |
 
 ## Changes of colour
 
@@ -159,7 +159,12 @@ So the test of colour hardly noticed these transits, but light curves did.
 
 So the agreement is about as good as before. 24 of them change by less than a third of an error, and six by more than one. In five of
 those six, one star grows, the other shrinks and the sum of both radii stays. HP Aur came much closer to its published radii, and IM
-Per moved away from them. The numbers for binaries in the rest of this page were measured before this rule.
+Per moved away from them.
+
+The whole comparison below was then repeated with this rule, and so were the affected systems of the [catalogue](catalogue.md). Three
+binaries lost their warning, so 97 count there and no longer 94. The scatter grew from 3.9 to 4.1% in temperature and from 5.3 to 5.9%
+in radius. Most of that is not due to the rule: in the 68 binaries without such transits the scatter of the radii also grew, from 6.0 to
+6.4%, although the typical radius changed by only 0.1%. The other checks with binaries on this page were not repeated.
 
 ## Screens
 
@@ -279,11 +284,11 @@ give the other rows.
 
 | Sample | Temperatures | Ratio of temperatures | Radii | Within 10% |
 |---|---|---|---|---|
-| **94 published binaries** without a warning of a third star or a misfit | +0.7% ± 3.9% | −0.1% ± 2.6% | −0.2% ± 5.3% | 93% of temperatures, 86% of radii, 97% of the sums of both radii |
-| 54 of these, not used to develop the fit | +0.8% ± 3.7% | +0.2% ± 2.7% | −0.3% ± 6.0% | 91% of temperatures, 82% of radii |
-| 94 without the dust map | +2.2% ± 3.9% | −0.1% ± 2.6% | −0.7% ± 5.4% | 92% of temperatures, 84% of radii |
-| 71 with published dust in place of the map | +0.6% ± 3.6% | +0.1% ± 1.9% | +0.2% ± 5.7% | 96% of temperatures, 87% of radii |
-| 23 binaries of the LAMOST survey, with less exact radii | +1.9% ± 4.0% | | −4% ± 16% | |
+| **97 published binaries** without a warning of a third star or a misfit | +0.8% ± 4.1% | 0.0% ± 2.6% | −0.3% ± 5.9% | 92% of temperatures, 86% of radii, 97% of the sums of both radii |
+| 56 of these, not used to develop the fit | +0.7% ± 4.0% | +0.1% ± 2.8% | −0.4% ± 6.8% | 89% of temperatures, 82% of radii |
+| 97 without the dust map | +2.2% ± 3.9% | −0.1% ± 2.4% | −0.8% ± 5.6% | 91% of temperatures, 84% of radii |
+| 73 with published dust in place of the map | +0.5% ± 3.3% | +0.2% ± 2.1% | +0.1% ± 6.1% | 96% of temperatures, 86% of radii |
+| 23 binaries of the LAMOST survey, with less exact radii | +2.1% ± 4.4% | | −3% ± 15% | |
 | Companions added to 46 quiet stars, 92 binaries | +0.8% ± 1.7% | +0.1% ± 0.8% | −2% ± 4% for star 1, +3% ± 10% for star 2 | |
 
 - The 68% intervals of the 92 added companions held the truth 61 to 68% of the time, before published binaries
