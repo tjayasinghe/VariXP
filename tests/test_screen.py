@@ -350,13 +350,6 @@ def test_light_that_is_not_the_stars(table, tmp_path, monkeypatch):
     assert words[14.4].startswith("none known, but the spectra hold 1")
 
 
-def test_a_star_may_be_brighter_than_usual_when_it_changes():
-    star = pd.Series({"brightness_range": 0.6})
-    assert screens._extra_light(0.25, star) == 0 and screens._extra_light(-0.5, star) == 0
-    assert screens._extra_light(0.5, star) == pytest.approx(0.585, abs=0.001)
-    assert screens._extra_light(np.nan, star) == 0
-
-
 def test_stars_that_cannot_be_judged(table, tmp_path, monkeypatch):
     path = tmp_path / "stars.parquet"
     few = table.slice(table.num_rows - 5)  # the last five transits of the copy

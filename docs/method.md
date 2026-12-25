@@ -34,6 +34,11 @@ y_{ei} = s_e \sum_j A_{e,ij}\, h_0(u_j) \Big[ 1 + \sum_{k,m} H_k(t_e)\, S_m(\lam
 
 BP and RP are fitted together with one brightness for each transit. That is what makes small changes of colour visible.
 
+Some transits cannot be used, and `star.quality()` gives the reason for each. One reason is easy to mistake for an eclipse: a
+[window that missed the star](validation.md#windows-that-missed-the-star), so that nearly all of its light is lost. VariXP only
+leaves it out if a second window at the same moment shows the star at least 10 times brighter. A star cannot have two
+brightnesses at once, so a real eclipse always stays.
+
 ## Is the change of colour real?
 
 VariXP calls a colour change *supported* only if it passes two tests.
@@ -60,7 +65,7 @@ from which 95% of them are found.
 [`vx.screen()`](guide/screen.md) has no period to test, so it asks how unusual a star is.
 
 - **One number per transit**: the balance of blue against red light, with the brightness left free. Transits that are 20 times brighter or
-  fainter than usual are left out, because they hold another star or an artefact.
+  fainter than usual are left out as well, because they hold another star or an artefact.
 - **Four signs** speak for a change: too much scatter, agreement within a visit, agreement between visits that follow each other, and
   a colour that follows the brightness.
 - **Constant stars are the measure.** Shuffling a star's own transits would not be fair, because the instrument makes the colour of

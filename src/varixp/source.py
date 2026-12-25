@@ -29,7 +29,14 @@ from .export import save, to_table
 from .instrument import build_spectra
 from .model import Eclipses, Periodic, fit_ratio
 from .plot.animate import NothingToShow
-from .quality import BRIGHT, is_bright, mask_warnings, neighbour_warning, quality_report
+from .quality import (
+    BRIGHT,
+    extra_light_warning,
+    is_bright,
+    mask_warnings,
+    neighbour_warning,
+    quality_report,
+)
 from .sed import (
     BinaryParameters,
     CoefficientData,
@@ -272,9 +279,18 @@ class Source:
         if empty := len(self.epochs) - self.n_transits:
             have = "transit has" if empty == 1 else "transits have"
             report.warnings.insert(0, f"{empty} more {have} no spectrum in DR4.")
-        if crowded := neighbour_warning(self.neighbours):
-            report.warnings.append(crowded)
+        if other := self._other_light():
+            report.warnings.append(other)
         return report
+
+    def _other_light(self) -> str | None:
+        """Warn of light in the spectra that is not the star's, from a known neighbour or not."""
+        if crowded := neighbour_warning(self.neighbours):
+            return crowded
+        g = self.summary.get("phot_g_mean_mag")
+        if g is None:
+            return None
+        return extra_light_warning(self.steady, products.steady_magnitude(self.steady, "Gaia G"), g)
 
     # --------------------------------------------------------------------------- products
 
@@ -644,10 +660,11 @@ class Source:
         period = getattr(timebasis, "period", None)
         options.setdefault("anchor", self.anchor())
         with ThreadPoolExecutor(1) as pool:  # the Archive is slow, so ask while the fit runs
-            neighbours = pool.submit(lambda: self.neighbours)
+            known = pool.submit(lambda: (self.neighbours, self.summary))
             fit = fit_ratio(self.spectra, self.steady, timebasis, **options)
-        if crowded := neighbour_warning(neighbours.result()):
-            fit.verdict.warnings.append(crowded)
+        known.result()
+        if other := self._other_light():
+            fit.verdict.warnings.append(other)
         if period and given:
             best = products.refine_period(self.spectra, self.steady, period)
             if not best.covered:

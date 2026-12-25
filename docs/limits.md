@@ -20,7 +20,10 @@ number.
   gets into the spectrum. That can look like a change of colour, even one that passes the test. VariXP looks for neighbours in
   Gaia's catalogue and warns about those within 1 arcsecond that have at least 1% of the star's light, within 2 with at least
   5%, or within 3 if they are brighter than the star. Distrust a period near 63 days or one year above all. VariXP does not
-  correct the spectra, and it cannot know about a neighbour that Gaia does not list. [Tests](validation.md#close-neighbours)
+  correct the spectra. [Tests](validation.md#close-neighbours)
+- **Neighbours that Gaia does not list**: VariXP also warns if the spectra hold over 5% more light than the star has in Gaia's catalogue,
+  and more than its own changes could add. Fainter ones stay unnoticed, and a star that changes a lot hides more. This check needs
+  the catalogue, so it does not run offline.
 - **Lines and bands**: the colour model is smooth in wavelength, so it cannot follow them. Use
   [local spectra](guide/spectra.md#when-lines-or-bands-change).
 - **A limit from `star.sensitivity()`** is about smooth changes of colour with the pattern that you chose, not about brightness,

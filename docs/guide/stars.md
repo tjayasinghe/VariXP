@@ -47,7 +47,8 @@ star.neighbours  # other stars within 5 arcseconds, with their distance and brig
 star.quality()  # which transits are usable, and why others are not
 ```
 
-A close and bright neighbour can fake a change of colour. VariXP then says so with every result.
+A close and bright neighbour can fake a change of colour. VariXP then says so with every result, also if Gaia does not list the
+neighbour but the spectra hold more light than the star.
 [When that happens](../limits.md#changes-of-colour-and-brightness)
 
 ## Light curves in any band

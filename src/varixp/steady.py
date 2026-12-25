@@ -211,6 +211,8 @@ def _faults(stacks, fits, floors, used) -> dict[int, str]:
 
 
 def _why_unusable(s: BandSpectrum) -> str:
+    if s.fault:
+        return s.fault
     if not s.response.any():
         return f"DR4 has no {s.band.upper()} calibration for it"
     if s.dpac_masked.all():

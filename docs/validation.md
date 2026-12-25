@@ -117,6 +117,50 @@ So about four in ten stars with a warning show nothing unusual. ESA's own table 
 only 110 of the 941 neighbours that it lists there are in Gaia's catalogue, and only 18% of the transits with a neighbour have an
 estimate of its light, so the table cannot tell which ones matter.
 
+If Gaia lists no such neighbour, VariXP compares the light in the spectra with the brightness in the catalogue:
+
+| Stars with over 5% too much light, and more than half of their own range | Result |
+|---|---|
+| Constant stars without a close neighbour | 2 of 5370 |
+| Published eclipsing binaries, RR Lyrae stars and long-period variables | 0 of 139, 0 of 10 and 0 of 36 |
+
+## Windows that missed the star
+
+In some transits, BP and RP hold only about 1% of the star's light, while Gaia's own G photometry of the same transit is normal. The
+cause shows in the times: Gaia recorded the star twice at the same moment, and one of the two windows missed it. VariXP leaves a
+transit out if a second one within a minute is at least 10 times brighter.
+
+| Check | Result |
+|---|---|
+| Transits with under 10% of the light, in 2250 stars without a close neighbour | 1785 of 1805 have a normal second one at the same moment |
+| How common it is | 1 in 40 transits at G = 10.5 to 12, 1 in 550 at G = 12 to 12.5, and hardly any in fainter stars |
+| Transits left out in 289 other stars | 84. G photometry is normal in 77 of them and has no flux for 5. The other two are of one star, which the second windows show 50 times brighter |
+| A star with two real dips, to about 7% of its light | both dips stay |
+
+To see what it changes, the same trials were run with and without this rule:
+
+| Trial | Without | With |
+|---|---|---|
+| False detections in the 60 random stars, 240 tries | 2 | 2 |
+| Added slopes of 1% and 3% found in the 60 random stars | 65% and 95% of 120 each | the same |
+| False detections in 60 constant stars with this fault, 240 tries | 1 | 2 |
+| Added slopes of 1% and 3% found in those stars | all of 120 each | the same |
+| Light curves of those stars with a false dip of 99% | 40 of 60 | none |
+
+So the test of colour hardly noticed these transits, but light curves did.
+
+33 of the 113 published binaries [below](#both-stars-of-an-eclipsing-binary) have such transits. They were fitted again:
+
+| 33 binaries against published values | Without | With |
+|---|---|---|
+| Temperatures | +1.3% ± 4.4%, 89% within 10% | +1.6% ± 4.1%, 91% within 10% |
+| Radii | −0.7% ± 4.0%, 89% within 10% | −0.7% ± 4.7%, 91% within 10% |
+| With a warning of a third star or a misfit | 7 | 4 |
+
+So the agreement is about as good as before. 24 of them change by less than a third of an error, and six by more than one. In five of
+those six, one star grows, the other shrinks and the sum of both radii stays. HP Aur came much closer to its published radii, and IM
+Per moved away from them. The numbers for binaries in the rest of this page were measured before this rule.
+
 ## Screens
 
 [`vx.screen()`](guide/screen.md) compares each star with constant stars: those that Gaia's variability analysis calls

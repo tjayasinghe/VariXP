@@ -167,6 +167,9 @@ def reduce_transits(
         if len(pair) < 2:
             dropped[tid] = (time, f"only {next(iter(pair)).upper()} was observed")
             continue
+        if fault := pair["bp"].fault or pair["rp"].fault:
+            dropped[tid] = (time, fault)
+            continue
         blocks = [_band_block(pair[band], steady, every) for band in BANDS]
         few = [
             b.upper() for b, x in zip(BANDS, blocks, strict=True) if len(x[1]) < MIN_GOOD_SAMPLES

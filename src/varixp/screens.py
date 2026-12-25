@@ -18,7 +18,7 @@ import time
 import warnings
 from collections.abc import Callable, Iterable
 from contextlib import closing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
 from queue import SimpleQueue
@@ -44,7 +44,6 @@ COLUMNS = {
     **{"ra": np.nan, "dec": np.nan, "class": "", "neighbour": "", "problem": ""},
 }
 NOT_CHECKED = "not checked"
-EXTRA_LIGHT = 0.05  # mag, more than any of 5370 constant stars but two
 DAY = 86400  # s
 
 
@@ -60,7 +59,8 @@ class Screen(Result):
     * ``signs``: what speaks for a change (see :mod:`varixp.products.signs`);
     * ``colour_scatter``: scatter of blue against red light beyond the errors, as a fraction;
     * ``brightness_range``: the range in magnitudes that holds 90% of the transits;
-    * ``left_out``: transits 20 times brighter or fainter than usual, which were not used;
+    * ``left_out``: transits not used, because the window missed the star or because they are 20
+      times brighter or fainter than usual;
     * ``ra``, ``dec`` (deg), ``class`` (Gaia's most probable class of variable star) and
       ``neighbour`` (another star whose light can fake the change), for stars above ``limit`` only.
       The spectra of some stars hold more light than Gaia's catalogue gives them, although no
@@ -549,18 +549,18 @@ def measure_star(star: int, frame: pd.DataFrame):
     """``(G, BP - RP, signs)`` of one star from its spectra. The signs are None if there are few."""
     from .instrument import build_spectra
     from .model.reduction import reduce_transits
-    from .products.passbands import resolve_passband
+    from .products.passbands import steady_magnitude
     from .products.signs import measure
     from .steady import fit_steady
 
     spectra = build_spectra(frame, None)[star]
     steady = fit_steady(spectra, source_id=star)
-    coefficients = np.concatenate([steady.official(band)[0] for band in ("bp", "rp")])
-    with np.errstate(invalid="ignore"):
-        g, bp, rp = (
-            resolve_passband(f"Gaia {name}").magnitude(coefficients) for name in ("G", "BP", "RP")
-        )
-    return g, bp - rp, measure(reduce_transits(spectra, steady, [2]))
+    g, bp, rp = (steady_magnitude(steady, f"Gaia {name}") for name in ("G", "BP", "RP"))
+    signs = measure(reduce_transits(spectra, steady, [2]))
+    if signs:
+        missed = {s.transit_id for s in spectra if s.fault}
+        signs = replace(signs, n_ghosts=signs.n_ghosts + len(missed))
+    return g, bp - rp, signs
 
 
 def _judge(star: int, frame: pd.DataFrame) -> dict:
@@ -590,22 +590,11 @@ def _judge(star: int, frame: pd.DataFrame) -> dict:
 # ------------------------------------------------------------------- the stars that stand out
 
 
-def _extra_light(excess: float, star: pd.Series) -> float:
-    """Share of light in the spectra that is not the star's, or 0 if that is not certain.
-
-    ``excess`` says by how many magnitudes the spectra are brighter than Gaia's catalogue. A star
-    that changes by itself can be brighter on average, but not by more than half of its range.
-    """
-    if not excess > max(EXTRA_LIGHT, star["brightness_range"] / 2):
-        return 0.0
-    return 10 ** (0.4 * excess) - 1
-
-
 def _check_above(table: pd.DataFrame, limit: float) -> list[str]:
     """Add position, class and close neighbours of the stars above the limit. Returns notes."""
     from .io import ArchiveError
     from .io.archive import look_up
-    from .quality import disturbing
+    from .quality import disturbing, extra_light
 
     above = table.index[table["score"] >= limit]
     if not len(above):
@@ -629,7 +618,9 @@ def _check_above(table: pd.DataFrame, limit: float) -> list[str]:
             light = f"{ratio:.0f} times" if ratio >= 2 else f"{100 * ratio:.0f}% of"
             away = f"{worst['separation']:.1f} arcsec away"
             table.at[k, "neighbour"] = f"{away}, with {light} its light"
-        elif extra := _extra_light(facts["g_mag"] - table.at[k, "g_mag"], table.loc[k]):
+            continue
+        excess = facts["g_mag"] - table.at[k, "g_mag"]
+        if extra := extra_light(excess, table.at[k, "brightness_range"]):
             words = f"none known, but the spectra hold {100 * extra:.0f}% more light than the star"
             table.at[k, "neighbour"] = words
     return []

@@ -16,7 +16,8 @@ import numpy as np
 from gaiaxpy.core.config import load_xpmerge_from_file, load_xpsampling_from_file
 from scipy.optimize import nnls
 
-from .spectra import XP_COVERAGE, calibrated_bases
+from ..core import SteadySpectrum
+from .spectra import XP_COVERAGE, calibrated_bases, calibrated_coefficients
 
 SYSTEMS = {  # spoken name -> (GaiaXPy system, label)
     "sdss": ("DR4_SDSS", "SDSS"),
@@ -173,6 +174,12 @@ def resolve_passbands(passbands) -> list[Passband]:
     if not listed:
         raise ValueError("Name at least one passband, such as (400, 500) or 'SDSS g'.")
     return [resolve_passband(p) for p in listed]
+
+
+def steady_magnitude(steady: SteadySpectrum, filter_name: str) -> float:
+    """Magnitude of the steady spectrum in a filter, or NaN where it has no light."""
+    with np.errstate(invalid="ignore"):
+        return float(resolve_passband(filter_name).magnitude(calibrated_coefficients(steady)))
 
 
 def available_filters() -> dict[str, bool]:

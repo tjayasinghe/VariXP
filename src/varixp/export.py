@@ -271,7 +271,7 @@ def _screen(result) -> Table:
         "signs": "Signs of a change of colour that stand out",
         "colour_scatter": "Scatter of 400-500 nm against 750-900 nm beyond the errors, a fraction",
         "brightness_range": "Range that holds 90% of the transits",
-        "left_out": "Transits 20 times brighter or fainter than usual, not used",
+        "left_out": "Transits not used: a missed star, or 20 times brighter or fainter",
         "class": "Most probable class of variable star in Gaia DR4",
         "neighbour": "Another star whose light can fake a change of colour",
     }

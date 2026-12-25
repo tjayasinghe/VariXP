@@ -1,6 +1,6 @@
 """From released transits to predictable ones: response matrices, wavelengths and masks.
 
-GaiaXPy supplies the response matrix of each transit. Four things are added here.
+GaiaXPy supplies the response matrix of each transit. Five things are added here.
 
 * **A calibrated range.** Outside pseudo-wavelengths 0 to 60 the DR4 response matrices are not
   constrained by data and hold values up to 1e14. Those samples, about one per transit, are not
@@ -15,6 +15,7 @@ GaiaXPy supplies the response matrix of each transit. Four things are added here
   is kept, because ``gaiaxpy.calibrate`` is defined on it: see ``SteadySpectrum.official``.
 * **A calibration error**, added in quadrature to the quoted error of each sample. It is the
   misfit that remains in stars that were not used to learn the correction.
+* **Windows that missed the star.** See ``_drop_missed``.
 
 The numbers live in ``data/instrument.json``. ``scripts/measure_instrument.py`` measures them.
 """
@@ -36,7 +37,7 @@ from scipy.interpolate import BSpline
 from scipy.ndimage import maximum_filter1d, median_filter
 
 from .calibration import load_calibration
-from .core import BANDS, BandSpectrum, Config
+from .core import BANDS, BandSpectrum, Config, visit_labels
 from .dispersion import design_matrix, known_release, to_wavelength
 
 Offsets = Mapping[tuple[str, int, int, int], float]  # (band, fov, row, gate) -> pseudo-wavelength
@@ -46,6 +47,8 @@ CALIBRATED = (0.0, 60.0)  # pseudo-wavelengths covered by the DR4 basis
 INJECTION_LENGTH = 4
 MIN_COMPARISON = 8  # transits needed before spikes are judged against the median transit
 LOCAL_SAMPLES = 11  # width of the window that defines the local flux level
+MISSED = 10.0  # times fainter than a second window at the same moment
+SAME_MOMENT = 60 / 86400  # days. Another field of view sees the star 106 minutes later
 GATE_CODES = {5: 0, 7: 1, 9: 2, 11: 3, 0: 4}  # physical gate number -> GaiaXPy code, 0 = none
 
 
@@ -307,6 +310,7 @@ def build_spectra(
             _band_spectrum(e, matrices[k], released[k], dpac_masks)
             for e, k in zip(epochs, keys, strict=True)
         ]
+        _drop_missed(spectra)
         _mask_spikes(spectra)
         if quiet_star_corrections:
             for s in spectra:
@@ -315,6 +319,41 @@ def build_spectra(
                 _correct_responses(spectra)
         out[int(source_id)] = spectra
     return out
+
+
+def _drop_missed(spectra: list[BandSpectrum]) -> None:
+    """Take out transits whose window missed the star, while a second one at that moment did not.
+
+    Gaia sometimes records a star twice as it crosses the focal plane. This is common from G = 10.5
+    to 12, where one transit in 40 is a second window with about 100 times too little light in BP
+    and in RP. Half of these have the shape of a normal spectrum. A star cannot have two
+    brightnesses at once, so a real eclipse or a long minimum is never taken for this fault.
+    """
+    level = _levels(spectra)
+    time = {s.transit_id: s.time for s in spectra if s.transit_id in level and np.isfinite(s.time)}
+    moment = dict(zip(time, visit_labels(list(time.values()), SAME_MOMENT).tolist(), strict=True))
+    best: dict[int, float] = {}
+    for i, m in moment.items():
+        best[m] = max(best.get(m, 0.0), level[i])
+    for s in spectra:
+        if s.transit_id not in moment:
+            continue
+        factor = best[moment[s.transit_id]] / level[s.transit_id]
+        if factor > MISSED:
+            s.fault = f"its window missed the star ({factor:.0f} times fainter than a second one)"
+            s.good = np.zeros_like(s.good)
+
+
+def _levels(spectra: list[BandSpectrum]) -> dict[int, float]:
+    """Total flux of each transit relative to the median, in the photometer where it is higher."""
+    level: dict[int, float] = {}
+    for band in BANDS:
+        total = {s.transit_id: float(np.nansum(s.flux)) for s in spectra if s.band == band}
+        total = {i: x for i, x in total.items() if x > 0}
+        middle = np.median(list(total.values())) if total else 1.0
+        for i, x in total.items():
+            level[i] = max(level.get(i, 0.0), x / middle)
+    return level
 
 
 def _add_calibration_error(s: BandSpectrum) -> None:

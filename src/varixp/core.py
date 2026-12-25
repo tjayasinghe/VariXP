@@ -104,6 +104,7 @@ class BandSpectrum:
     proc_flags: int = 0
 
     released_response: np.ndarray | None = None  # before any correction, if ``response`` has one
+    fault: str = ""  # why nothing of it can be used, for a reason beyond its samples
 
     def predict(self, coefficients: np.ndarray, ratio: np.ndarray | None = None) -> np.ndarray:
         """Expected sample fluxes for a steady spectrum, optionally times ``ratio(u)``."""
