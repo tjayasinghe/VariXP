@@ -49,12 +49,20 @@ def pulsation_parameters():
     draw(star.fit(pattern).parameters(), "pulsation_parameters")
 
 
+def sensitivity():
+    draw(vx.sample("quiet star").sensitivity(), "sensitivity")
+
+
 def bright_binary():
     draw(vx.load(BRIGHT_BINARY).fit().dashboard(), "bright_binary")
 
 
 def cepheid():
     draw(vx.load(CEPHEID).fit().dashboard(), "cepheid")
+
+
+def causes():
+    draw(vx.load(CEPHEID).fit().explain(), "causes")
 
 
 def quiet_star():
@@ -91,7 +99,9 @@ ALL = (
     pulsation_parameters,
     bright_binary,
     cepheid,
+    causes,
     quiet_star,
+    sensitivity,
     parameters,
     outburst,
     line,

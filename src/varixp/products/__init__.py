@@ -2,6 +2,7 @@
 
 from .eclipses import depth_spectra, find_eclipses, moments
 from .lightcurves import light_curve
+from .limits import Sensitivity, sensitivity
 from .lines import LINES, LineCurve, line_curve
 from .local import local_spectra
 from .passbands import available_filters
@@ -11,6 +12,7 @@ from .spectra import difference_spectrum, esa_mean_flux, spectrum_at, steady_flu
 __all__ = [
     "LINES",
     "LineCurve",
+    "Sensitivity",
     "available_filters",
     "chromatic_periodogram",
     "depth_spectra",
@@ -22,6 +24,7 @@ __all__ = [
     "local_spectra",
     "moments",
     "refine_period",
+    "sensitivity",
     "spectrum_at",
     "steady_flux",
 ]

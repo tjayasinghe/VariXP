@@ -335,6 +335,7 @@ class Periodogram(Result):
     false_alarm: float  # for the highest total peak
     aliases: list[tuple[float, str]] = field(default_factory=list)
     baseline: float = np.inf  # days from the first transit to the last
+    colour_false_alarm: float = np.nan  # for the highest colour peak
 
     @property
     def trend(self) -> bool:

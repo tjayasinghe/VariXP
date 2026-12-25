@@ -23,6 +23,12 @@ number.
   correct the spectra, and it cannot know about a neighbour that Gaia does not list. [Tests](validation.md#close-neighbours)
 - **Lines and bands**: the colour model is smooth in wavelength, so it cannot follow them. Use
   [local spectra](guide/spectra.md#when-lines-or-bands-change).
+- **A limit from `star.sensitivity()`** is about smooth changes of colour with the pattern that you chose, not about brightness,
+  lines or single events. It holds for 95% of random phases, so one unlucky phase may still hide a larger change.
+  [More](guide/sensitivity.md#what-it-does-not-say)
+- **The cause of a change**: `result.explain()` only compares the causes on its list, and dust, spots and hot light must do it
+  alone. It was tested mostly with changes made from the same models that it uses, so those tests cannot show errors of the models.
+  Only pulsating stars tested it on real changes of known cause. [More](guide/causes.md#what-it-does-not-say)
 - **Total depth** of a change that is equal at all wavelengths relies on the brightness scale. It is tied to G
   photometry when that is available, and the result says so when it is not.
 - **Slow trends** (`Smooth`): shuffled visits cannot imitate slow calibration drift. Be careful. The curve can also

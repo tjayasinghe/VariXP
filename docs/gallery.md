@@ -37,6 +37,15 @@ star.fit(star.periodic(0.7313, refine=False)).dashboard("quiet.png")
 
 ![Dashboard of a quiet star, labelled as not supported](gallery/quiet_star.webp)
 
+What would have been seen? VariXP adds changes of known size to the star's own spectra and counts how many it finds.
+[More](guide/sensitivity.md)
+
+```python
+star.sensitivity().plot()
+```
+
+![Smallest change of colour that would have been found, for every period](gallery/sensitivity.webp)
+
 ## A pulsating star
 
 An RR Lyrae star, hotter and bluer when it is bright.
@@ -56,6 +65,16 @@ result.animate("star.gif")
 The same for a Cepheid with a period of 7.4 days, seen 177 times:
 
 ![Dashboard of a Cepheid](gallery/cepheid.webp)
+
+What makes the Cepheid change? VariXP lets possible causes compete and rules out those that predict it badly.
+[More](guide/causes.md)
+
+<!-- needs download -->
+```python
+vx.load(2020938380858128896).fit().explain().plot()
+```
+
+![Colour against brightness of the Cepheid, with the track of every cause](gallery/causes.webp)
 
 ## An outburst
 

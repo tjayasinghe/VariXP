@@ -56,11 +56,12 @@ def to_table(result) -> Table:
     """Any VariXP result as an astropy table.
 
     Light curves have one row per transit and passband, spectra one per wavelength, periodograms
-    one per frequency, quality reports one per transit and photometer, and stellar parameters one
-    per quantity. A list of spectra becomes one table, told apart by the column ``label``.
+    one per frequency, sensitivities one per change that was tried, quality reports one per transit
+    and photometer, stellar parameters one per quantity, and explanations one per cause. A list of
+    spectra becomes one table, told apart by the column ``label``.
     """
-    from .products import LineCurve
-    from .sed import BinaryParameters, CycleParameters, StarParameters
+    from .products import LineCurve, Sensitivity
+    from .sed import BinaryParameters, CycleParameters, Explanation, StarParameters
 
     if isinstance(result, LightCurve):
         table = _light_curve(result)
@@ -72,6 +73,10 @@ def to_table(result) -> Table:
         table = _periodogram(result)
     elif isinstance(result, QualityReport):
         table = _quality(result)
+    elif isinstance(result, Sensitivity):
+        table = _sensitivity(result)
+    elif isinstance(result, Explanation):
+        table = _explanation(result)
     elif isinstance(result, Verdict):
         table = _verdict(result)
     elif isinstance(result, (StarParameters, BinaryParameters)):
@@ -223,6 +228,33 @@ def _periodogram(result: Periodogram) -> Table:
     table.meta["best_period_days"] = 1 / result.best_frequency
     table.meta["best_colour_period_days"] = 1 / result.best_colour_frequency
     table.meta["false_alarm"] = float(result.false_alarm)
+    table.meta["colour_false_alarm"] = float(result.colour_false_alarm)
+    return table
+
+
+def _sensitivity(result) -> Table:
+    table = Table()
+    if result.period is not None:
+        table["period"] = result.period * u.day
+        table["period"].description = "Period of the change that was added"
+    table["smallest_found"] = result.smallest
+    table["smallest_found"].description = (
+        "Smallest change of colour that was found: gain of 400-500 nm on 750-900 nm between its "
+        "extremes, as a fraction; infinite if none was found"
+    )
+    basis = result.timebasis
+    table.meta["source_id"] = _name(result.source_id)
+    table.meta["pattern"] = "any period" if basis is None else basis.name
+    table.meta["period_days"] = getattr(basis, "period", None)
+    table.meta |= {
+        "level": result.level,
+        "limit": result.limit,
+        "limit_low": result.interval[0],
+        "limit_high": result.interval[1],
+        "half_found": result.half,
+        "p_value_of_star": result.p_value,
+        "warnings": " ".join(result.warnings) or None,
+    }
     return table
 
 
@@ -283,6 +315,42 @@ def _cycle(cycle) -> Table:
     table.meta["source_id"] = _name(cycle.fit.source_id)
     table.meta["period_days"] = getattr(cycle.fit.timebasis, "period", None)
     table.meta["warnings"] = " ".join(cycle.warnings) or None
+    return table
+
+
+def _explanation(result) -> Table:
+    table, causes = Table(), result.causes
+    table["cause"] = [c.name for c in causes]
+    table["possible"] = [c.possible for c in causes]
+    table["tried"] = [c.tried for c in causes]
+    table["tried"].description = "False if the models end before the change that it would need"
+    table["behind"] = [c.behind for c in causes]
+    table[
+        "behind"
+    ].description = (
+        "How much worse than the best cause it predicts visits left out of the fit, in errors"
+    )
+    table["share"] = [c.share for c in causes]
+    table["share"].description = "Share of the change of colour that it explains"
+    table["swing"] = [c.swing for c in causes]
+    table[
+        "swing"
+    ].description = (
+        "Change that it needs: ln(temperature), A0 in mag, or part of the star or of its light in G"
+    )
+    table["kind"] = [np.nan if c.kind is None else c.kind for c in causes]
+    table["kind"].description = "Rv of dust, relative temperature of spots, or K of hot light"
+    table["size_change"] = [c.size_change for c in causes]
+    table["size_change"].description = "Largest radius over the smallest"
+    table["detail"] = [plain(c.detail) for c in causes]
+    table.meta["source_id"] = _name(result.source_id)
+    table.meta |= {
+        "answer": result.answer or "cannot tell",
+        "none_is_enough": result.unexplained,
+        "colour_change_supported": result.supported,
+        **{f"p_value_{name.replace(' ', '_')}": p for name, p in result.lines.items()},
+        "warnings": " ".join(result.warnings) or None,
+    }
     return table
 
 

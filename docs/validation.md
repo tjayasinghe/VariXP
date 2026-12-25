@@ -8,9 +8,11 @@ In short:
 
 | Question | Answer |
 |---|---|
-| Does it see colour changes that are not there? | 0 false detections in 180 tries on 60 random stars |
+| Does it see colour changes that are not there? | 2 false detections in 240 tries on 60 random stars, as expected at a threshold of 1% |
 | Does it find a real change of 1%? | In 83% of tries for bright stars, 30% for faint ones |
 | Is the size right? | The median is 99 to 100% of the truth |
+| If it finds nothing, is the limit right? | Of new changes at the 95% limit, 95 to 97% were found |
+| If it names the cause of a change, is that right? | In all 116 cases, out of 420 changes of known cause. For most of the others it could not tell |
 | Do the 68% intervals mean 68%? | They held the truth in 66% of 480 tries |
 | Do the calibrated spectra agree with ESA's? | Within 0.9% in shape for the median star |
 | Are temperatures and radii right? | For 94 published eclipsing binaries, temperatures differ by +0.7% ± 3.9% and radii by −0.2% ± 5.3% |
@@ -21,6 +23,7 @@ In short:
 |---|---|
 | Archive, bulk and local files | identical for the test star |
 | False detections: 60 stars[^random], 3 random periods each | 0 of 180 (threshold 1%) |
+| The same stars, one random period, slow change or pair of eclipses each | 2 of 60. With 999 shuffles in place of 99, one of them fails and the other has p = 0.005 |
 | 1% colour slope added to the same 60 stars, 600 trials | found in 83% of trials in bright, 82% in middling and 30% in faint stars (brightness thirds) |
 | 3% colour slope added to the same stars, 600 trials | found in 88%, 100% and 99% |
 | Size of those slopes | median 99 to 100% of the truth |
@@ -30,6 +33,71 @@ In short:
 [^random]: Picked at random and never used to develop the detection test. Some may be among the 179 stars that
     measured the instrument's noise. Other trials with the same stars set how much intervals are widened (10%)
     when VariXP chooses its own settings.
+
+The 1% and 3% here are the amplitude of the slope. Between its two extremes, blue light gains 2.5 times as much on red light, so in
+the measure of the next section they are 2.5% and 7.5%.
+
+## Limits on stars that do not change
+
+[`star.sensitivity()`](guide/sensitivity.md) gives the size of a change that would have been found. To test it on the same 60 stars, new
+changes of exactly that size were added to the raw spectra, and the whole analysis was repeated on each. The limit comes from a
+faster calculation, so this also tests the shortcut.
+
+| Check | Without a period | With a known pattern |
+|---|---|---|
+| Changes at the 95% limit that were found | 95% of 354 | 97% of 348 |
+| Changes at the 50% size that were found | 49% of 236 | 55% of 232 |
+| Median limit in bright, middling and faint stars | 2.2%, 3.3% and 6.3% | 2.8%, 3.0% and 5.9% |
+| Stars that seemed to change themselves, at a threshold of 1%, and have no limit | 1 of 60 | 2 of 60 |
+
+The patterns were 30 periods, 15 slow changes and 15 pairs of eclipses, all picked at random. With known periods, all 174 changes at
+the limit were found: there the limit is slightly too careful.
+
+Limits for a range of periods, from `result.by_period()`, are a little less exact. At periods of 10 to 100 days, 91% of the
+changes were found where 94% were expected, and at longer periods 94% where 89% were expected.
+
+| Check of the periodogram in colour | Result |
+|---|---|
+| The same 60 stars, highest peak with a false-alarm probability below 1%, 5% and 20% | 1, 2 and 12 stars |
+
+## The cause of a change
+
+[`result.explain()`](guide/causes.md) was tested with changes of known cause: temperature with and without a change of size, size
+alone, dust, spots, hot light and Hα. They were added to the raw spectra of the same 60 stars, with random strengths, periods and
+slow curves, and the whole analysis was repeated on each.
+
+| Check | Result |
+|---|---|
+| Changes with a single cause as the answer | 116 of 420, all right |
+| Changes of the whole spectrum whose true cause was ruled out | 0 of 360 |
+| Changes called "none of these causes", although the cause was on the list | 3 of 420, all over 30% in G. The true cause was named as the closest |
+| Stars without any change that got a cause | 1 of 120. The fit itself had found a change by chance |
+
+| Added change | Single, right answer |
+|---|---|
+| under 3% in G | 2 of 50 |
+| 3 to 10% | 10 of 142 |
+| 10 to 30% | 42 of 116 |
+| over 30% | 27 of 52 |
+| Hα by less than 1 nm, 1 to 4 nm, over 4 nm of width | 3 of 19, 13 of 22 and 19 of 19 |
+
+Of the changes over 10%, VariXP named hot light in 18 of 36, dust in 14 of 32, size in 13 of 24, temperature in 22 of 59 and spots in 2
+of 17.
+
+These changes were made with the same model atmospheres that VariXP then uses, so this does not test the models. An earlier round
+found that two cool stars with spots were given the wrong cause, because there are no models for spots that cool. Such causes are
+now listed as "not tried", and the numbers above come from new changes made after that.
+
+Real stars, where the models are tested too:
+
+| Star | Answer |
+|---|---|
+| Three Cepheids and two RR Lyrae stars | temperature in all five, as expected. It explains 89 to 100% of the change |
+| A symbiotic star in outburst | none. Hot light comes closest, with 62% |
+| A cataclysmic variable, 20 times brighter in outburst | none. Hα and Hβ change as well |
+| A star with deep dips, each seen in one visit | cannot tell |
+
+There is no test yet on a real star that is known to change by dust or by spots.
 
 ## Close neighbours
 

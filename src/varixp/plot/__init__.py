@@ -7,6 +7,7 @@ import matplotlib.pyplot as plt
 from .. import core, products, sed
 from .animate import animate_orbit, animate_timelapse
 from .binary import plot_binary
+from .causes import plot_causes
 from .figures import (
     dashboard,
     plot_depth,
@@ -18,6 +19,7 @@ from .figures import (
     plot_spectra,
     plot_verdict,
 )
+from .limits import plot_sensitivity
 from .lines import plot_line
 from .parameters import plot_cycle, plot_parameters
 from .report import write_report
@@ -27,11 +29,13 @@ _FIGURES = (
     (core.LightCurve, plot_light_curve),
     (core.Periodogram, plot_periodogram),
     (products.LineCurve, plot_line),
+    (products.Sensitivity, plot_sensitivity),
     (core.Verdict, plot_verdict),
     (core.QualityReport, plot_quality),
     (sed.StarParameters, plot_parameters),
     (sed.CycleParameters, plot_cycle),
     (sed.BinaryParameters, plot_binary),
+    (sed.Explanation, plot_causes),
 )
 
 
@@ -68,6 +72,7 @@ __all__ = [
     "dashboard",
     "draw",
     "plot_binary",
+    "plot_causes",
     "plot_cycle",
     "plot_depth",
     "plot_light_curve",
@@ -76,6 +81,7 @@ __all__ = [
     "plot_parameters",
     "plot_periodogram",
     "plot_quality",
+    "plot_sensitivity",
     "plot_sequence",
     "plot_spectra",
     "plot_verdict",

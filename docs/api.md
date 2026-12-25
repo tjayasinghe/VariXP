@@ -37,6 +37,8 @@ The fit itself
 
 .. autofunction:: varixp.model.fit_ratio
 .. autofunction:: varixp.products.line_curve
+.. autofunction:: varixp.products.sensitivity
+.. autofunction:: varixp.sed.explain_change
 
 Results
 -------
@@ -47,11 +49,14 @@ Every result has ``plot()``, ``save(path)``, ``to_table()`` and ``to_pandas()``.
 .. autoclass:: varixp.core.Spectrum
 .. autoclass:: varixp.core.Periodogram
 .. autoclass:: varixp.core.Verdict
+.. autoclass:: varixp.products.Sensitivity
 .. autoclass:: varixp.core.QualityReport
 .. autoclass:: varixp.products.LineCurve
 .. autoclass:: varixp.sed.StarParameters
 .. autoclass:: varixp.sed.CycleParameters
 .. autoclass:: varixp.sed.BinaryParameters
+.. autoclass:: varixp.sed.Explanation
+.. autoclass:: varixp.sed.Cause
 
 Figures
 -------

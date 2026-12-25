@@ -44,6 +44,37 @@ VariXP calls a colour change *supported* only if it passes two tests.
 
 Results that fail are still drawn, but every figure says so.
 
+## What would have been found
+
+If a star shows no change, VariXP can say [how large a change it would have found](guide/sensitivity.md). It adds changes of
+known size to the star's own transits, with their real times, noise and faults, and repeats the test on each. The limit is the size
+from which 95% of them are found.
+
+- **With a known pattern**, the test is the one above, with its 99 shuffles and all choices of settings.
+- **Without a period**, the test is the highest peak of the periodogram in colour, against 40 shuffles of the visits. The height
+  that a peak needs is worked out with the change in place. A real change is shared by all transits of a visit, so
+  shuffled visits then show higher peaks than those of a quiet star. A fixed height would make the limits too good.
+
+## What causes a change
+
+[`result.explain()`](guide/causes.md) compares causes: temperature, size, dust, spots, hot light and lines.
+
+- **Each cause becomes a track.** Model atmospheres, the Fitzpatrick (1999) dust law or a black body say how the spectrum changes as the
+  cause grows, and ESA's instrument model says what Gaia records of it. Eight kinds of dust, five of spots and up to 14
+  temperatures of hot light are tried.
+- **The brightness fixes the colour.** A cause that works alone says how much light is lost for every change of colour. So the
+  brightness of a transit predicts its colour, and nothing is adjusted from transit to transit. A change of temperature may also come with a
+  change of size. It then follows the pattern in time instead.
+- **Unseen visits decide.** Every cause predicts the visits left out of its fit, as in the test of the change itself. A cause is
+  ruled out if it does worse than the best one by 2.5 times the scatter between visits. If a free change of colour does far better than
+  every cause, the answer is that none of them is enough.
+- **No verdict without models.** A cause whose models end before the change that it would need is not ruled out, but listed as not
+  tried.
+- **Hα and Hβ are left out** of this comparison and tested on their own, against the light beside them. If only a line changes, the
+  line is the answer.
+
+A change of size is never ruled out if the change of colour itself is not supported.
+
 ## Temperature, dust, radius and luminosity
 
 VariXP takes the flux of a [Castelli & Kurucz (2004)](https://archive.stsci.edu/hlsp/reference-atlases) model star, adds

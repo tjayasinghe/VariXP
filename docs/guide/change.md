@@ -31,7 +31,10 @@ A change of colour is *supported* if the fit predicts visits it has not seen bet
 and does not depend on one detector. [More on the test](../method.md#is-the-change-of-colour-real).
 
 If it is not supported, the figures still show the best fit, with a red label. Do not quote those colours. The brightness may
-well change: the test is about colour only.
+well change: the test is about colour only. To say how large a change Gaia would have seen, use
+[`star.sensitivity()`](sensitivity.md).
+
+If it is supported, [`result.explain()`](causes.md) says what may cause it.
 
 ## When Gaia lists half the period
 

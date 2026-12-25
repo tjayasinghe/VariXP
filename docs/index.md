@@ -94,6 +94,8 @@ gallery
 
 guide/stars
 guide/change
+guide/sensitivity
+guide/causes
 guide/spectra
 guide/lines
 guide/parameters
